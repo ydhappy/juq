@@ -8,7 +8,7 @@ try {
   configPlugins = require("expo/config-plugins");
 }
 
-const { withAndroidManifest, withDangerousMod, withMainApplication } = configPlugins;
+const { withAndroidManifest, withAppBuildGradle, withDangerousMod, withMainApplication } = configPlugins;
 
 const PERMISSIONS = [
   "android.permission.SYSTEM_ALERT_WINDOW",
@@ -148,9 +148,77 @@ function withOverlayApplicationRegistration(config) {
   });
 }
 
+function withOverlayReleaseSigning(config) {
+  return withAppBuildGradle(config, (cfg) => {
+    const language = cfg.modResults.language;
+    let contents = cfg.modResults.contents;
+
+    if (language === "groovy") {
+      if (!contents.includes("signingConfigs.release")) {
+        const releaseBlock = [
+          "signingConfigs {",
+          "        release {",
+          '            storeFile file(System.getenv("JUQ_KEYSTORE_PATH") ?: "juq-release.jks")',
+          '            storePassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          '            keyAlias System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
+          '            keyPassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          "        }",
+          "        debug {",
+        ].join("\n");
+        contents = contents.replace("signingConfigs {\n        debug {", releaseBlock, 1);
+      }
+      const buildTypesIndex = contents.indexOf("buildTypes");
+      const releaseIndex = buildTypesIndex >= 0 ? contents.indexOf("release {", buildTypesIndex) : -1;
+      if (releaseIndex >= 0) {
+        const head = contents.slice(0, releaseIndex);
+        const tail = contents
+          .slice(releaseIndex)
+          .replace("signingConfig signingConfigs.debug", "signingConfig signingConfigs.release");
+        contents = head + tail;
+      }
+    } else if (language === "kotlin") {
+      if (!contents.includes('create("release")')) {
+        const releaseBlock = [
+          "signingConfigs {",
+          '            create("release") {',
+          '                storeFile = file(System.getenv("JUQ_KEYSTORE_PATH") ?: "juq-release.jks")',
+          '                storePassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          '                keyAlias = System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
+          '                keyPassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          "            }",
+          "            getByName(\"debug\") {",
+        ].join("\n");
+        contents = contents.replace('signingConfigs {\n            getByName("debug") {', releaseBlock, 1);
+      }
+      const buildTypesIndex = contents.indexOf("buildTypes");
+      const releaseIndex = buildTypesIndex >= 0 ? contents.indexOf("release {", buildTypesIndex) : -1;
+      if (releaseIndex >= 0) {
+        const head = contents.slice(0, releaseIndex);
+        const tail = contents
+          .slice(releaseIndex)
+          .replace(
+            'signingConfig = signingConfigs.getByName("debug")',
+            'signingConfig = signingConfigs.getByName("release")',
+          );
+        contents = head + tail;
+      }
+    }
+
+    if (!contents.includes("signingConfigs.release") && !contents.includes('getByName("release")')) {
+      throw new Error(
+        "with-android-overlay: could not add the release signing config to android/app/build.gradle.",
+      );
+    }
+
+    cfg.modResults.contents = contents;
+    return cfg;
+  });
+}
+
 module.exports = function withAndroidOverlay(config) {
   config = withOverlayManifest(config);
   config = withOverlaySources(config);
   config = withOverlayApplicationRegistration(config);
+  config = withOverlayReleaseSigning(config);
   return config;
 };
