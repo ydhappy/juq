@@ -43,6 +43,16 @@ Juq는 투명한 0~360도 각도기 오버레이, 짧은 터치 방향 측정, �
 https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk
 ```
 
+검증된 릴리스(2026-12-04, run 47332133235): `https://github.com/ydhappy/juq/releases/download/apk-17/juq-360-release.apk` (49MB, `com.app.juq`, minSdk 24 / targetSdk 36, V2 서명 `CN=Juq 360`)
+
+### 서명 키 주의사항
+
+현재 워크플로는 실행마다 `keytool`로 **새 릴리스 키를 생성**합니다. 따라서 이전 빌드 위에 업데이트 설치하면 서명이 달라 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`이 날 수 있습니다. 업데이트 설치를 유지하려면 키스토어를 비밀로 보관하세요.
+
+1. 로컬에서 키스토어를 한 번 만듭니다. (예: `keytool -genkeypair -keystore juq-release.jks -storetype PKCS12 -alias juq -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Juq 360, O=Juq, C=KR"`)
+2. `base64 -w0 juq-release.jks` 결과를 저장소 Secret `JUQ_KEYSTORE_BASE64`에, 키 비밀번호를 `JUQ_KEYSTORE_PASSWORD`에 넣습니다.
+3. 워크플로의 키 생성 단계를 `JUQ_KEYSTORE_BASE64`를 디코드하는 방식으로 바꾸면 이후 빌드가 같은 키로 서명됩니다.
+
 ### 기기 설치와 사용
 
 1. APK를 내려받아 설치합니다. (Android 설정에서 ‘출처를 알 수 없는 앱’ 허용 필요)
@@ -52,3 +62,10 @@ https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk
 5. 각도기 위를 짧게 터치하거나 길게 누르면 중심 기준 방위각과 빨간 방향선이 표시되고, 드래그하면 이동, 두 손가락으로 확대·축소합니다.
 
 > 미서명 APK는 Android에서 설치가 거부되므로 워크플로는 항상 릴리스 키로 서명한 뒤 `apksigner verify`로 검증합니다.
+
+### CI 트러블슈팅 기록
+
+- `android-actions/setup-android@v3`는 구글가 내린 레거시 `tools` 패키지를 설치하려다 실패합니다. `@v4`를 사용하세요.
+- `Assets`의 아이콘이 심볼릭 링크면 CI에서 대상 파일이 없어 `expo prebuild`가 `ENOENT`로 실패합니다. 실제 PNG를 커밋해야 합니다.
+- `gradle.properties`는 마지막 줄 개행이 없을 수 있어, 빌드 스크립트에서 값을 덧붙일 때는 `printf '\n%s\n'`처럼 개행을 먼저 넣어야 합니다.
+- 릴리스 서명 설정은 `plugins/with-android-overlay.js`가 prebuild 시 `signingConfigs.release`를 주입합니다.
