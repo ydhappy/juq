@@ -6,19 +6,41 @@ on:
     branches:
       - main
 
+# Required so softprops/action-gh-release can publish the APK to GitHub Releases.
 permissions:
-  contents: read
+  contents: write
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  EXPO_NO_TELEMETRY: "1"
+  EXPO_NO_GIT_STATUS: "1"
+  CI: "1"
+  APK_NAME: juq-360-release.apk
 
 jobs:
   build-apk:
-    name: EAS preview APK
+    name: Signed release APK
     runs-on: ubuntu-latest
     steps:
       - name: Check out source
         uses: actions/checkout@v4
 
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Set up Android SDK
+        uses: android-actions/setup-android@v3
+
       - name: Set up pnpm
         uses: pnpm/action-setup@v4
+        with:
+          version: 9.12.0
 
       - name: Set up Node.js
         uses: actions/setup-node@v4
@@ -29,24 +51,150 @@ jobs:
       - name: Install dependencies
         run: pnpm install --frozen-lockfile
 
-      - name: Set up Expo and EAS
-        uses: expo/expo-github-action@v8
-        with:
-          expo-version: latest
-          eas-version: latest
-          token: ${{ secrets.EXPO_TOKEN }}
+      - name: Generate native Android project (Expo prebuild)
+        run: npx expo prebuild --platform android --non-interactive --no-install
 
-      - name: Verify Expo authentication
-        env:
-          EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
+      - name: Verify native overlay was generated
         run: |
-          if [ -z "$EXPO_TOKEN" ]; then
-            echo "::error::Set the EXPO_TOKEN repository secret before requesting an EAS APK build."
-            exit 1
+          set -euo pipefail
+          JAVA_DIR="android/app/src/main/java/com/app/juq"
+          test -f "$JAVA_DIR/overlay/OverlayView.kt"
+          test -f "$JAVA_DIR/overlay/OverlayService.kt"
+          test -f "$JAVA_DIR/overlay/OverlayModule.kt"
+          test -f "$JAVA_DIR/overlay/OverlayPackage.kt"
+          grep -q "OverlayPackage" "$JAVA_DIR/MainApplication.kt"
+          grep -q "SYSTEM_ALERT_WINDOW" android/app/src/main/AndroidManifest.xml
+          grep -q "FOREGROUND_SERVICE_SPECIAL_USE" android/app/src/main/AndroidManifest.xml
+          grep -q "overlay.OverlayService" android/app/src/main/AndroidManifest.xml
+          echo "Native overlay sources, manifest entries and package registration are in place."
+
+      - name: Create release signing keystore
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PASS="${KEYSTORE_PASSWORD:-juq360release}"
+          keytool -genkeypair -v \
+            -keystore "$RUNNER_TEMP/juq-release.jks" \
+            -storetype PKCS12 \
+            -alias juq \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass "$PASS" -keypass "$PASS" \
+            -dname "CN=Juq 360, OU=Juq, O=Juq, L=Seoul, ST=Seoul, C=KR"
+
+      - name: Configure release signing
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib
+          import re
+
+          path = pathlib.Path("android/app/build.gradle")
+          source = path.read_text()
+
+          release_block = '''    signingConfigs {
+              release {
+                  storeFile file(System.getenv("JUQ_KEYSTORE_PATH") ?: "juq-release.jks")
+                  storePassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"
+                  keyAlias System.getenv("JUQ_KEY_ALIAS") ?: "juq"
+                  keyPassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"
+              }
+              debug {'''
+          source = source.replace("    signingConfigs {\n        debug {", release_block, 1)
+
+          source = source.replace(
+              """        release {
+              // Caution! In production, you need to generate your own keystore file.
+              // see https://reactnative.dev/docs/signed-apk-android.
+              signingConfig signingConfigs.debug""",
+              """        release {
+              signingConfig signingConfigs.release""",
+              1,
+          )
+
+          if "signingConfigs.release" not in source or "signingConfig signingConfigs.release" not in source:
+              raise SystemExit("release signing block was not applied to android/app/build.gradle")
+
+          path.write_text(source)
+          print("Release signing configured.")
+          PY
+
+      - name: Build release APK
+        working-directory: android
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> gradle.properties
+          chmod +x gradlew
+          JUQ_KEYSTORE_PATH="$RUNNER_TEMP/juq-release.jks" \
+          JUQ_KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD:-juq360release}" \
+          JUQ_KEY_ALIAS=juq \
+          ./gradlew assembleRelease --no-daemon --stacktrace
+
+      - name: Verify and name the signed APK
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
+        run: |
+          set -euo pipefail
+          PASS="${KEYSTORE_PASSWORD:-juq360release}"
+          BUILD_TOOLS="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -n 1)"
+          APK_DIR="android/app/build/outputs/apk/release"
+          APK="$APK_DIR/app-release.apk"
+          if [ ! -f "$APK" ]; then
+            APK="$(ls "$APK_DIR"/*.apk | head -n 1)"
           fi
+          echo "Build output: $APK"
+          cp "$APK" "$APK_NAME"
+          "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_NAME" | tee apk-verify.txt
+          if ! grep -q "CN=Juq 360" apk-verify.txt; then
+            echo "::warning::APK was not signed with the CI release key; re-signing now."
+            "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" aligned.apk
+            "$BUILD_TOOLS/apksigner" sign \
+              --ks "$RUNNER_TEMP/juq-release.jks" \
+              --ks-key-alias juq \
+              --ks-pass "pass:$PASS" \
+              --key-pass "pass:$PASS" \
+              --out "$APK_NAME" \
+              aligned.apk
+            "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_NAME"
+          fi
+          "$BUILD_TOOLS/aapt" dump badging "$APK_NAME" | head -n 8 || true
+          ls -lh "$APK_NAME"
 
-      - name: Link EAS project
-        run: eas init --non-interactive
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: juq-android-overlay-apk-${{ github.run_number }}
+          path: ${{ env.APK_NAME }}
+          if-no-files-found: error
+          retention-days: 30
 
-      - name: Start APK build
-        run: eas build --platform android --profile preview --non-interactive --no-wait
+      - name: Publish APK to GitHub Releases
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-${{ github.run_number }}
+          name: Juq 360 APK #${{ github.run_number }}
+          make_latest: true
+          fail_on_unmatched_files: true
+          body: |
+            Juq 360 Android 오버레이 릴리스 APK (자동 빌드)
+
+            - 다운로드: `juq-360-release.apk`
+            - 커밋: `${{ github.sha }}`
+            - 빌드: #${{ github.run_number }} (`./gradlew assembleRelease` + 릴리스 키 서명)
+
+            설치 방법
+            1. APK를 내려받아 기기에서 설치합니다. (출처를 알 수 없는 앱 허용 필요)
+            2. 앱에서 `다른 앱 위 오버레이`의 `권한`을 눌러 Android 설정에서 **다른 앱 위에 표시**를 허용합니다.
+            3. `켜기`를 누르면 네이버지도·카카오맵 위에 360° 각도기가 표시됩니다.
+            4. 오버레이의 `잠금` 칩을 누르면 터치가 지도로 통과되어 지도를 자유롭게 조작할 수 있습니다.
+          files: ${{ env.APK_NAME }}
+
+      - name: Write download link to job summary
+        run: |
+          echo "### Juq 360 APK 다운로드" >> "$GITHUB_STEP_SUMMARY"
+          echo "https://github.com/${{ github.repository }}/releases/download/apk-${{ github.run_number }}/${{ env.APK_NAME }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "최신 릴리스 고정 링크: https://github.com/${{ github.repository }}/releases/latest/download/${{ env.APK_NAME }}" >> "$GITHUB_STEP_SUMMARY"
