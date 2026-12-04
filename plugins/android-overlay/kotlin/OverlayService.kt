@@ -14,13 +14,17 @@ import android.graphics.PixelFormat
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import android.widget.LinearLayout
 import android.widget.TextView
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -35,9 +39,12 @@ import kotlin.math.roundToInt
  *   row 2: 1 · 2 · 3 · 지우기 · 잠금 · ⚙️ · ✕
  *
  * `1` · `2` · `3` switch a reading slot on, make it the active slot, or switch it off when the same
- * slot is already active ([OverlayView.toggleSlot]). ⚙️ opens the app's settings screen, which is the
- * only path to the app UI. Locking the protractor adds FLAG_NOT_TOUCHABLE so the map underneath
- * receives every touch.
+ * slot is already active ([OverlayView.toggleSlot]). The whole bar is a drag handle: a press that
+ * moves further than the system touch slop moves the window, a shorter press is still a button tap.
+ * ⚙️ opens the app's settings screen, which is the only path to the app UI; the windows are taken off
+ * the screen for as long as that screen is in front ([ACTION_SUSPEND]) so nothing covers it, and the
+ * readings survive the visit. ✕ closes the overlay and the app task together. Locking the protractor
+ * adds FLAG_NOT_TOUCHABLE so the map underneath receives every touch.
  */
 class OverlayService : Service(), OverlayView.Listener {
 
@@ -48,6 +55,9 @@ class OverlayService : Service(), OverlayView.Listener {
         const val ACTION_CLEAR_ANGLES = "app.juq.overlay.CLEAR_ANGLES"
         const val ACTION_SELECT_SLOT = "app.juq.overlay.SELECT_SLOT"
         const val ACTION_APPLY_SETTINGS = "app.juq.overlay.APPLY_SETTINGS"
+
+        /** Hide both windows while the settings screen is in front, keeping the service and readings. */
+        const val ACTION_SUSPEND = "app.juq.overlay.SUSPEND"
         const val EXTRA_SLOT = "slot"
 
         const val CHANNEL_ID = "juq_overlay_channel"
@@ -59,6 +69,11 @@ class OverlayService : Service(), OverlayView.Listener {
 
         @Volatile
         var isLocked: Boolean = false
+            private set
+
+        /** Windows are hidden because the app's settings screen is in front; the service stays up. */
+        @Volatile
+        var isSuspended: Boolean = false
             private set
 
         /** Active readings as "45.2|165.0", empty when nothing is measured. */
@@ -74,6 +89,25 @@ class OverlayService : Service(), OverlayView.Listener {
         @Volatile
         var activeSlotIndex: Int = -1
             private set
+
+        /**
+         * Called by MainActivity when the settings screen comes to the front: take the protractor off
+         * the screen at once so it never covers the settings UI. The service keeps running, so the
+         * measured angles are still there when the settings screen closes.
+         */
+        fun suspendIfRunning(context: Context) {
+            if (!isRunning || isSuspended) return
+            try {
+                val intent = Intent(context.applicationContext, OverlayService::class.java)
+                    .setAction(ACTION_SUSPEND)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    context.startForegroundService(intent)
+                } else {
+                    context.startService(intent)
+                }
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private val windowManager: WindowManager by lazy {
@@ -82,8 +116,10 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private var protractorView: OverlayView? = null
     private var protractorParams: WindowManager.LayoutParams? = null
-    private var chipsView: LinearLayout? = null
+    private var chipsView: ControlBar? = null
     private var chipsParams: WindowManager.LayoutParams? = null
+    private var protractorAttached: Boolean = false
+    private var chipsAttached: Boolean = false
     private var lockChip: TextView? = null
     private var clearChip: TextView? = null
     private var brandChip: TextView? = null
@@ -119,6 +155,7 @@ class OverlayService : Service(), OverlayView.Listener {
     override fun onCreate() {
         super.onCreate()
         isRunning = true
+        isSuspended = false
         accentColor = OverlayPrefs.accentColor(this)
         textScale = OverlayPrefs.textScale(this)
         createNotificationChannel()
@@ -143,7 +180,10 @@ class OverlayService : Service(), OverlayView.Listener {
             ACTION_CLEAR_ANGLES -> clearReadings()
             ACTION_SELECT_SLOT -> selectSlot(intent.getIntExtra(EXTRA_SLOT, -1))
             ACTION_APPLY_SETTINGS -> applySettings()
-            else -> if (protractorView == null) showOverlay()
+            ACTION_SUSPEND -> hideOverlayWindows()
+            // ACTION_START (and a plain service start) shows or re-shows the windows, so returning
+            // from the settings screen brings the overlay back with the saved colour and text size.
+            else -> showOverlay()
         }
         return START_NOT_STICKY
     }
@@ -159,6 +199,9 @@ class OverlayService : Service(), OverlayView.Listener {
 
     override fun onDestroy() {
         isRunning = false
+        isSuspended = false
+        protractorAttached = false
+        chipsAttached = false
         activeReadings = ""
         slotReadings = "_|_|_"
         activeSlotIndex = -1
@@ -185,42 +228,100 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun showOverlay() {
         refreshScreenSize()
-        if (protractorView == null) {
-            val view = OverlayView(this)
-            view.listener = this
-            view.locked = isLocked
-            view.accentColor = accentColor
-            view.textScale = textScale
-            view.alpha = if (isLocked) 0.92f else 1f
-
-            sizePx = min((min(screenWidth, screenHeight) * 0.78f).toInt(), dp(460f))
-                .coerceAtLeast(dp(200f))
-            val params = WindowManager.LayoutParams(
-                sizePx,
-                sizePx,
-                overlayWindowType(),
-                baseWindowFlags(),
-                PixelFormat.TRANSLUCENT,
-            ).apply {
-                gravity = Gravity.TOP or Gravity.START
-                x = (screenWidth - sizePx) / 2
-                y = (screenHeight - sizePx) / 2
+        isSuspended = false
+        val protractor = protractorView ?: createProtractorView()
+        val protractorWindowParams = protractorParams
+        if (!protractorAttached && protractorWindowParams != null) {
+            // Fresh windows and windows coming back from the settings screen both pass here; the
+            // view keeps its measured angles and window position while it is detached.
+            // Detaching clears the view's listener, so it is restored before it goes back on screen.
+            protractor.listener = this
+            protractor.accentColor = accentColor
+            protractor.textScale = textScale
+            protractor.locked = isLocked
+            protractor.alpha = if (isLocked) 0.92f else 1f
+            try {
+                windowManager.addView(protractor, protractorWindowParams)
+                protractorAttached = true
+            } catch (_: Exception) {
             }
-            if (isLocked) {
-                params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
-            }
-            protractorView = view
-            protractorParams = params
-            windowManager.addView(view, params)
         }
-        if (chipsView == null) {
-            showChips()
+        if (chipsView == null) createChips()
+        val chips = chipsView
+        val chipsWindowParams = chipsParams
+        if (!chipsAttached && chips != null && chipsWindowParams != null) {
+            try {
+                windowManager.addView(chips, chipsWindowParams)
+                chipsAttached = true
+            } catch (_: Exception) {
+            }
         }
         updateChips()
+        refreshNotification()
     }
 
-    private fun showChips() {
-        val container = LinearLayout(this).apply {
+    /** Builds the dial window (not attached yet) and its starting position. */
+    private fun createProtractorView(): OverlayView {
+        val view = OverlayView(this)
+        view.listener = this
+        view.locked = isLocked
+        view.accentColor = accentColor
+        view.textScale = textScale
+        view.alpha = if (isLocked) 0.92f else 1f
+
+        sizePx = min((min(screenWidth, screenHeight) * 0.78f).toInt(), dp(460f))
+            .coerceAtLeast(dp(200f))
+        val params = WindowManager.LayoutParams(
+            sizePx,
+            sizePx,
+            overlayWindowType(),
+            baseWindowFlags(),
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = (screenWidth - sizePx) / 2
+            y = (screenHeight - sizePx) / 2
+        }
+        if (isLocked) {
+            params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+        }
+        protractorView = view
+        protractorParams = params
+        protractorAttached = false
+        return view
+    }
+
+    /**
+     * Takes both windows off the screen without stopping the service, so the settings screen and the
+     * Android launcher are never covered. Readings, lock state and window positions are kept.
+     */
+    private fun hideOverlayWindows() {
+        isSuspended = true
+        if (protractorAttached) {
+            protractorView?.let { view ->
+                try {
+                    windowManager.removeView(view)
+                } catch (_: Exception) {
+                }
+            }
+            protractorAttached = false
+        }
+        if (chipsAttached) {
+            chipsView?.let { view ->
+                try {
+                    windowManager.removeView(view)
+                } catch (_: Exception) {
+                }
+            }
+            chipsAttached = false
+        }
+        refreshNotification()
+        notifyState()
+    }
+
+    private fun createChips() {
+        // The whole bar drags the window; a short press still reaches the chip underneath.
+        val container = ControlBar(this, ::beginBarDrag, ::moveBar, {}).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(7f), dp(5f), dp(7f), dp(5f))
             background = roundedBackground(Color.argb(236, 13, 27, 42), Color.argb(150, 132, 191, 208), dp(1f))
@@ -233,7 +334,6 @@ class OverlayService : Service(), OverlayView.Listener {
             typeface = Typeface.DEFAULT_BOLD
             setPadding(dp(6f), dp(2f), dp(4f), dp(2f))
             gravity = Gravity.CENTER_VERTICAL
-            setOnTouchListener { _, event -> handleChipsDrag(event) }
         }
         brandChip = brand
 
@@ -245,7 +345,6 @@ class OverlayService : Service(), OverlayView.Listener {
             gravity = Gravity.CENTER
             setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
             contentDescription = "메뉴바 이동"
-            setOnTouchListener { _, event -> handleChipsDrag(event) }
         }
 
         val row1 = LinearLayout(this).apply {
@@ -256,7 +355,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
 
         val gearChip = makeChip("⚙️") { openSettingsScreen() }
-        val closeChip = makeChip("✕") { sendAction(ACTION_STOP) }
+        val closeChip = makeChip("✕") { exitApp() }
         val lock = makeChip("잠금") { toggleLock() }
         val clear = makeChip("지우기") { clearReadings() }
         lockChip = lock
@@ -293,7 +392,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
         chipsView = container
         chipsParams = params
-        windowManager.addView(container, params)
+        chipsAttached = false
     }
 
     private fun roundedBackground(fill: Int, stroke: Int, strokeWidth: Int): GradientDrawable =
@@ -463,11 +562,25 @@ class OverlayService : Service(), OverlayView.Listener {
         }
         launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         OverlayModule.requestSettingsScreen()
-        try {
-            startActivity(launch)
-        } catch (_: Exception) {
-            chipMessage("설정을 열 수 없음")
+        // Take the windows off the screen before the settings screen comes forward, and start the
+        // activity afterwards so the click that got us here is fully dispatched first.
+        Handler(Looper.getMainLooper()).post {
+            hideOverlayWindows()
+            try {
+                startActivity(launch)
+            } catch (_: Exception) {
+                // Without the activity the settings screen never opens: undo the request and come back.
+                OverlayModule.clearSettingsRequest()
+                showOverlay()
+                chipMessage("설정을 열 수 없음")
+            }
         }
+    }
+
+    /** ✕ on the bar: close the overlay and the app task together. */
+    private fun exitApp() {
+        OverlayModule.finishApp()
+        stopSelf()
     }
 
     private fun sendAction(action: String) {
@@ -510,7 +623,13 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun notifyState() {
-        OverlayModule.emitState(isRunning, isLocked, activeReadings, slotReadings, activeSlotIndex)
+        OverlayModule.emitState(
+            isRunning && !isSuspended,
+            isLocked,
+            activeReadings,
+            slotReadings,
+            activeSlotIndex,
+        )
     }
 
     private fun applyWindowPosition(x: Int, y: Int) {
@@ -527,32 +646,28 @@ class OverlayService : Service(), OverlayView.Listener {
 
     // ---------------------------------------------------------------- floating bar drag
 
-    /** Drags the floating control bar with absolute screen coordinates so it does not shake. */
-    private fun handleChipsDrag(event: MotionEvent): Boolean {
-        val view = chipsView ?: return false
-        val params = chipsParams ?: return false
-        when (event.actionMasked) {
-            MotionEvent.ACTION_DOWN -> {
-                chipsDragStartX = params.x
-                chipsDragStartY = params.y
-                chipsDragStartRawX = event.rawX
-                chipsDragStartRawY = event.rawY
-                return true
-            }
+    /**
+     * The whole control bar drags the window: [ControlBar] reports absolute raw coordinates, so the
+     * window follows the finger one-to-one (no shaking) wherever the press started.
+     */
+    private fun beginBarDrag(rawX: Float, rawY: Float) {
+        val params = chipsParams ?: return
+        chipsDragStartX = params.x
+        chipsDragStartY = params.y
+        chipsDragStartRawX = rawX
+        chipsDragStartRawY = rawY
+    }
 
-            MotionEvent.ACTION_MOVE -> {
-                params.x = chipsDragStartX + (event.rawX - chipsDragStartRawX).roundToInt()
-                params.y = chipsDragStartY + (event.rawY - chipsDragStartRawY).roundToInt()
-                clampChips(params)
-                try {
-                    windowManager.updateViewLayout(view, params)
-                } catch (_: Exception) {
-                }
-                return true
-            }
-
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> return true
-            else -> return false
+    private fun moveBar(rawX: Float, rawY: Float) {
+        if (!chipsAttached) return
+        val view = chipsView ?: return
+        val params = chipsParams ?: return
+        params.x = chipsDragStartX + (rawX - chipsDragStartRawX).roundToInt()
+        params.y = chipsDragStartY + (rawY - chipsDragStartRawY).roundToInt()
+        clampChips(params)
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
         }
     }
 
@@ -577,23 +692,27 @@ class OverlayService : Service(), OverlayView.Listener {
         // Position is already applied on every move; nothing to commit.
     }
 
-    override fun onScaleRequested(sizePx: Int) {
+    override fun onScaleRequested(centerRawX: Float, centerRawY: Float, sizePx: Int) {
         val view = protractorView ?: return
         val params = protractorParams ?: return
+        if (!protractorAttached) return
         val minimum = dp(180f)
         val maximum = min(screenWidth, screenHeight) - dp(8f)
         val next = sizePx.coerceIn(minimum, max(minimum, maximum))
-        if (next == this.sizePx) return
-        val centerX = params.x + this.sizePx / 2
-        val centerY = params.y + this.sizePx / 2
+        // The dial is placed from the fixed raw midpoint of the fingers, so resizing the window never
+        // changes the coordinates the gesture is measured in (that feedback is what looked like
+        // shaking). Sub-pixel updates are dropped as well.
+        val nextX = (centerRawX - next / 2f).roundToInt()
+        val nextY = (centerRawY - next / 2f).roundToInt()
+        val sizeChanged = abs(next - this.sizePx) >= 2
+        val moved = abs(nextX - params.x) >= 1 || abs(nextY - params.y) >= 1
+        if (!sizeChanged && !moved) return
+        val margin = dp(4f)
         this.sizePx = next
         params.width = next
         params.height = next
-        params.x = centerX - next / 2
-        params.y = centerY - next / 2
-        val margin = dp(4f)
-        params.x = params.x.coerceIn(-margin, max(0, screenWidth - next) + margin)
-        params.y = params.y.coerceIn(0, max(0, screenHeight - next) + margin)
+        params.x = nextX.coerceIn(-margin, max(0, screenWidth - next) + margin)
+        params.y = nextY.coerceIn(0, max(0, screenHeight - next) + margin)
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
@@ -635,7 +754,7 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     @Suppress("DEPRECATION")
-    private fun buildNotification(): Notification {
+    private fun buildNotification(paused: Boolean = false): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentIntent = launchIntent?.let {
             PendingIntent.getActivity(
@@ -659,7 +778,13 @@ class OverlayService : Service(), OverlayView.Listener {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_compass)
             .setContentTitle("360도 각도기")
-            .setContentText("다른 앱 위에 각도기를 표시하는 중입니다.")
+            .setContentText(
+                if (paused) {
+                    "설정 화면에서 각도기를 잠시 숨겼습니다."
+                } else {
+                    "다른 앱 위에 각도기를 표시하는 중입니다."
+                },
+            )
             .setContentIntent(contentIntent)
             .setOngoing(true)
             .setShowWhen(false)
@@ -667,4 +792,83 @@ class OverlayService : Service(), OverlayView.Listener {
             .addAction(0, "오버레이 끄기", stopIntent)
             .build()
     }
+
+    /** Keeps the persistent notification text in step with the hidden/shown window state. */
+    private fun refreshNotification() {
+        try {
+            val manager = getSystemService(NotificationManager::class.java) ?: return
+            manager.notify(NOTIFICATION_ID, buildNotification(isSuspended))
+        } catch (_: Exception) {
+        }
+    }
+}
+
+/**
+ * The floating control bar container. A press anywhere on the bar (over a chip or between chips)
+ * that travels further than the system touch slop drags the window through the callbacks; a shorter
+ * press is left to the chip underneath, so its click still fires.
+ */
+private class ControlBar(
+    context: Context,
+    private val onPressStart: (Float, Float) -> Unit,
+    private val onDragMove: (Float, Float) -> Unit,
+    private val onPressEnd: () -> Unit,
+) : LinearLayout(context) {
+
+    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var downRawX = 0f
+    private var downRawY = 0f
+    private var dragging = false
+
+    override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> beginPress(event)
+            MotionEvent.ACTION_MOVE -> if (!dragging && passedSlop(event)) {
+                dragging = true
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endPress()
+        }
+        return false
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                beginPress(event)
+                return true
+            }
+
+            MotionEvent.ACTION_MOVE -> {
+                if (!dragging) {
+                    if (!passedSlop(event)) return true
+                    dragging = true
+                }
+                onDragMove(event.rawX, event.rawY)
+                return true
+            }
+
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                endPress()
+                return true
+            }
+        }
+        return super.onTouchEvent(event)
+    }
+
+    private fun beginPress(event: MotionEvent) {
+        downRawX = event.rawX
+        downRawY = event.rawY
+        dragging = false
+        onPressStart(event.rawX, event.rawY)
+    }
+
+    private fun endPress() {
+        if (dragging) onPressEnd()
+        dragging = false
+    }
+
+    private fun passedSlop(event: MotionEvent): Boolean =
+        abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop
 }

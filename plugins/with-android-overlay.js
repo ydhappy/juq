@@ -42,6 +42,9 @@ const MAIN_ACTIVITY_MARKER = "juq: overlay launch";
  *
  * - ⚙️ in the overlay bar asks for the settings screen; the request travels through the module's
  *   static flag because the activity instance usually already exists (no intent extra needed).
+ * - While the settings screen is in front the overlay windows are hidden, so nothing covers it.
+ * - Leaving the app from the settings screen (Home / recents) ends that state, so tapping the app
+ *   icon afterwards starts the overlay again instead of staying on the settings screen.
  * - Permission granted → start the foreground service and move the task to the back so no app UI
  *   is left on screen.
  * - Permission missing → open the Android "다른 앱 위에 표시" screen once per process and keep the
@@ -60,12 +63,27 @@ const MAIN_ACTIVITY_SNIPPET = `
     resolveOverlayLaunch(forceOverlay = false)
   }
 
+  override fun onUserLeaveHint() {
+    super.onUserLeaveHint()
+    // Home or recents leaves the settings screen: the next app icon tap must start the overlay.
+    if (OverlayModule.settingsScreenActive) {
+      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+    }
+  }
+
   private fun resolveOverlayLaunch(forceOverlay: Boolean) {
+    // The module closes the app task through this reference (✕ on the bar and on the settings screen).
+    OverlayModule.attachActivity(this)
     if (OverlayModule.consumeSettingsRequest()) {
       OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+      // Nothing of the overlay may stay on top of the settings screen.
+      OverlayService.suspendIfRunning(this)
       return
     }
-    if (!forceOverlay && OverlayModule.settingsScreenActive) return
+    if (!forceOverlay && OverlayModule.settingsScreenActive) {
+      OverlayService.suspendIfRunning(this)
+      return
+    }
     OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
     if (!Settings.canDrawOverlays(this)) {
       requestOverlayPermissionOnce()
@@ -351,6 +369,36 @@ function withOverlayLocalKeystore(config) {
   ]);
 }
 
+/**
+ * Release APK size: store the native .so files compressed inside the APK instead of mapping them
+ * uncompressed. expo-build-properties sets `expo.useLegacyPackaging`, and this block makes sure the
+ * setting also reaches android/app/build.gradle directly.
+ */
+function withOverlayPackagingOptions(config) {
+  return withAppBuildGradle(config, (cfg) => {
+    let contents = cfg.modResults.contents;
+    if (contents.includes("useLegacyPackaging")) return cfg;
+    const isKotlin = cfg.modResults.language === "kotlin";
+    const block = [
+      "    packagingOptions {",
+      "        jniLibs {",
+      isKotlin ? "            useLegacyPackaging = true" : "            useLegacyPackaging true",
+      "        }",
+      "    }",
+    ].join("\n");
+    const androidIndex = contents.indexOf("android {");
+    if (androidIndex < 0) {
+      throw new Error(
+        "with-android-overlay: could not find the android block in android/app/build.gradle.",
+      );
+    }
+    const insertAt = contents.indexOf("\n", androidIndex) + 1;
+    contents = contents.slice(0, insertAt) + block + "\n" + contents.slice(insertAt);
+    cfg.modResults.contents = contents;
+    return cfg;
+  });
+}
+
 function withOverlayReleaseSigning(config) {
   return withAppBuildGradle(config, (cfg) => {
     const language = cfg.modResults.language;
@@ -445,6 +493,7 @@ module.exports = function withAndroidOverlay(config) {
   config = withOverlaySources(config);
   config = withOverlayApplicationRegistration(config);
   config = withOverlayMainActivity(config);
+  config = withOverlayPackagingOptions(config);
   config = withOverlayReleaseSigning(config);
   config = withOverlayLocalKeystore(config);
   config = withOverlayGradleProperties(config);

@@ -1,5 +1,6 @@
 package __PACKAGE__.overlay
 
+import android.app.Activity
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -13,11 +14,12 @@ import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.WritableMap
 import com.facebook.react.modules.core.DeviceEventManagerModule
+import java.lang.ref.WeakReference
 
 /**
  * React Native bridge for the system overlay:
- * hasPermission / requestPermission / startOverlay / stopOverlay / isRunning / setLocked /
- * clearAngles / getSettings / setSettings / moveTaskToBack / consumeLaunchMode.
+ * hasPermission / requestPermission / startOverlay / pauseOverlay / stopOverlay / isRunning /
+ * setLocked / clearAngles / getSettings / setSettings / moveTaskToBack / exitApp / consumeLaunchMode.
  *
  * It also carries the launch mode between the native [MainActivity] (which decides whether the app
  * opens on the overlay or on the settings screen) and JavaScript.
@@ -47,6 +49,15 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         @Volatile
         private var settingsRequested: Boolean = false
 
+        /** The activity that currently shows the app UI, so the overlay can close the app task. */
+        @Volatile
+        private var activityRef: WeakReference<Activity>? = null
+
+        /** Called by MainActivity on every resume so [finishApp] has a task to close. */
+        fun attachActivity(activity: Activity) {
+            activityRef = WeakReference(activity)
+        }
+
         /** Called by the overlay's ⚙️ chip right before it brings the app task forward. */
         fun requestSettingsScreen() {
             settingsRequested = true
@@ -57,6 +68,33 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
             val requested = settingsRequested
             settingsRequested = false
             return requested
+        }
+
+        /** ⚙️ could not open the app: drop the pending request so the next resume is a normal one. */
+        fun clearSettingsRequest() {
+            settingsRequested = false
+        }
+
+        /**
+         * ✕ on the overlay bar and on the settings screen: close the app task (finishAffinity) and
+         * remove its entry from recents, so nothing of the app is left behind.
+         */
+        fun finishApp() {
+            settingsScreenActive = false
+            settingsRequested = false
+            Handler(Looper.getMainLooper()).post {
+                val activity = activityRef?.get() ?: return@post
+                activityRef = null
+                // Finish the whole task and drop its entry from the recent-apps list.
+                try {
+                    activity.finishAndRemoveTask()
+                } catch (_: Exception) {
+                }
+                try {
+                    activity.finishAffinity()
+                } catch (_: Exception) {
+                }
+            }
         }
 
         fun emitState(running: Boolean, locked: Boolean, angles: String, slots: String, activeSlot: Int) {
@@ -133,19 +171,56 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun stopOverlay(promise: Promise) {
         try {
-            val intent = Intent(reactContext, OverlayService::class.java)
-                .setAction(OverlayService.ACTION_STOP)
-            reactContext.startService(intent)
+            // Starting the service just to stop it would flash the windows on screen, so only a
+            // running service is asked to stop.
+            if (OverlayService.isRunning) {
+                val intent = Intent(reactContext, OverlayService::class.java)
+                    .setAction(OverlayService.ACTION_STOP)
+                reactContext.startService(intent)
+            }
             promise.resolve(true)
         } catch (error: Exception) {
             promise.reject("overlay_stop_failed", error.message, error)
         }
     }
 
+    /**
+     * Settings screen: take the windows off the screen while the screen is in front, keeping the
+     * service and the measured angles.
+     */
+    @ReactMethod
+    fun pauseOverlay(promise: Promise) {
+        try {
+            if (OverlayService.isRunning && !OverlayService.isSuspended) {
+                sendServiceAction(OverlayService.ACTION_SUSPEND)
+            }
+            promise.resolve(true)
+        } catch (error: Exception) {
+            promise.reject("overlay_pause_failed", error.message, error)
+        }
+    }
+
+    /** Settings screen ✕: stop the overlay and close the app task completely. */
+    @ReactMethod
+    fun exitApp(promise: Promise) {
+        try {
+            if (OverlayService.isRunning) {
+                val intent = Intent(reactContext, OverlayService::class.java)
+                    .setAction(OverlayService.ACTION_STOP)
+                reactContext.startService(intent)
+            }
+            finishApp()
+            promise.resolve(true)
+        } catch (error: Exception) {
+            promise.reject("overlay_exit_failed", error.message, error)
+        }
+    }
+
     @ReactMethod
     fun isRunning(promise: Promise) {
         val state = Arguments.createMap()
-        state.putBoolean("running", OverlayService.isRunning)
+        state.putBoolean("running", OverlayService.isRunning && !OverlayService.isSuspended)
+        state.putBoolean("suspended", OverlayService.isSuspended)
         state.putBoolean("locked", OverlayService.isLocked)
         state.putBoolean("permission", canDrawOverlays())
         state.putBoolean("sectors", true)
@@ -265,6 +340,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
                 val payload: WritableMap = Arguments.createMap().apply {
                     putBoolean("running", running)
                     putBoolean("locked", locked)
+                    putBoolean("suspended", OverlayService.isSuspended)
                     putBoolean("sectors", true)
                     putString("angles", angles)
                     putString("slots", slots)

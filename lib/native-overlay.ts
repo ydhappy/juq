@@ -7,6 +7,8 @@ export type OverlayState = {
   permission: boolean;
   running: boolean;
   locked: boolean;
+  /** The overlay windows are hidden while the app's settings screen is in front. */
+  suspended: boolean;
   /** The 120° guide is always on in v3; kept for callers that still read it. */
   sectors: boolean;
   /** Angles currently pinned in the system overlay, oldest slot first. */
@@ -46,13 +48,16 @@ type NativeOverlayPayload = {
   /** "45.2|_|165.0" — all three slots, "_" for a slot that is off. */
   slots?: string;
   activeSlot?: number;
+  suspended?: boolean;
 };
 
 type NativeOverlayModule = {
   hasPermission: () => Promise<boolean>;
   requestPermission: () => Promise<boolean>;
   startOverlay: () => Promise<boolean>;
+  pauseOverlay?: () => Promise<boolean>;
   stopOverlay: () => Promise<boolean>;
+  exitApp?: () => Promise<boolean>;
   isRunning: () => Promise<NativeOverlayPayload>;
   setLocked?: (locked: boolean) => Promise<boolean>;
   clearAngles?: () => Promise<boolean>;
@@ -90,6 +95,7 @@ export const IDLE_OVERLAY_STATE: OverlayState = {
   permission: false,
   running: false,
   locked: false,
+  suspended: false,
   sectors: true,
   angles: [],
   slots: [null, null, null],
@@ -112,6 +118,7 @@ export async function getOverlayState(): Promise<OverlayState> {
       permission: Boolean(permission),
       running: Boolean(running?.running),
       locked: Boolean(running?.locked),
+      suspended: Boolean(running?.suspended),
       sectors: true,
       angles: parseAngles(running?.angles),
       slots: parseSlots(running?.slots),
@@ -145,6 +152,29 @@ export async function stopSystemOverlay(): Promise<boolean> {
   if (!nativeOverlay) return false;
   try {
     return await nativeOverlay.stopOverlay();
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Takes the windows off the screen while the settings screen is in front, keeping the service and
+ * the measured angles so they come back untouched when the settings screen closes.
+ */
+export async function pauseSystemOverlay(): Promise<boolean> {
+  if (!nativeOverlay?.pauseOverlay) return false;
+  try {
+    return await nativeOverlay.pauseOverlay();
+  } catch {
+    return false;
+  }
+}
+
+/** Settings screen ✕: stop the overlay and close the app task completely. */
+export async function exitApp(): Promise<boolean> {
+  if (!nativeOverlay?.exitApp) return false;
+  try {
+    return await nativeOverlay.exitApp();
   } catch {
     return false;
   }
@@ -246,6 +276,7 @@ export function subscribeOverlayState(
       if (typeof payload?.permission === "boolean") next.permission = payload.permission;
       if (typeof payload?.running === "boolean") next.running = payload.running;
       if (typeof payload?.locked === "boolean") next.locked = payload.locked;
+      if (typeof payload?.suspended === "boolean") next.suspended = payload.suspended;
       if (typeof payload?.angles === "string") next.angles = parseAngles(payload.angles);
       if (typeof payload?.slots === "string") next.slots = parseSlots(payload.slots);
       if (typeof payload?.activeSlot === "number") next.activeSlot = payload.activeSlot;

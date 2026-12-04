@@ -97,8 +97,23 @@ const config: ExpoConfig = {
       "expo-build-properties",
       {
         android: {
-          buildArchs: ["armeabi-v7a", "arm64-v8a"],
-          minSdkVersion: 24,
+          // Android 13(API 33)+ 만 지원하고 arm64 기기만 담아 APK를 가볍게 유지한다.
+          buildArchs: ["arm64-v8a"],
+          minSdkVersion: 33,
+          // R8 코드 축소 + 리소스 축소 (릴리스 APK 용량 감소).
+          enableMinifyInReleaseBuilds: true,
+          enableShrinkResourcesInReleaseBuilds: true,
+          // .so 파일을 무압축 저장하지 않고 APK 안에서 압축한다.
+          useLegacyPackaging: true,
+          // R8이 리플렉션으로 호출되는 RN 브리지·오버레이 클래스를 지우거나 이름을 바꾸지 않게 한다.
+          extraProguardRules: [
+            "# 360도: R8/리소스 축소에서 네이티브 브리지와 오버레이가 살아남게 한다.",
+            "-keep class com.app.juq.** { *; }",
+            "-keepclassmembers class * { @com.facebook.react.bridge.ReactMethod <methods>; }",
+            "-keep class com.facebook.hermes.unicode.** { *; }",
+            "-keep class com.facebook.jni.** { *; }",
+            "-dontwarn com.facebook.hermes.**",
+          ].join("\n"),
         },
       },
     ],

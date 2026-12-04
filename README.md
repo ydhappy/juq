@@ -12,8 +12,19 @@
 | 앱 화면 | 항상 표시 | **⚙️ 설정 화면만** (오버레이 메뉴바의 ⚙️로 열고, 닫으면 다시 오버레이만) |
 | 120° 3섹터 가이드 | `120°` 버튼으로 켜고 끔 | **항상 켜짐** (`120°` 버튼 삭제) |
 | 각도 슬롯 | 터치할 때마다 다음 슬롯에 자동 저장 | `1`·`2`·`3` 버튼으로 **켜기·선택·끄기**, 터치/드래그로 **활성 슬롯의 각도를 자유롭게 변경** |
-| 메뉴바 | 고정 | `⋮⋮` 핸들로 **화면 어디로든 이동** |
+| 메뉴바 | 고정 | **⋮⋮ 핸들 또는 `360도` 라벨**을 잡아 **화면 어디로든 이동** |
 | 색·글자 | 고정 | 설정 화면에서 **통일 색상(팔레트 + HEX)** 과 **글자 크기(0.75x–1.60x)** 변경, 실행 중 즉시 반영 |
+
+## v3.1에서 달라진 점
+
+| 항목 | v3 | v3.1 |
+| --- | --- | --- |
+| 설정 화면 | 오버레이가 설정 화면 위에 그대로 떠 있음 | 설정 화면이 앞에 있으면 오버레이를 **즉시 화면에서 내림** (측정 각도는 유지) |
+| 설정에서 복귀 | 즉시 반영 | **`오버레이로 돌아가기`·Android 뒤로가기** → 바뀐 색·글자 크기로 오버레이를 다시 띄우고 앱을 뒤로 보냄 |
+| 메뉴바 이동 | `⋮⋮` 핸들·`360도` 라벨 | **메뉴바 전체(버튼 위 포함)** 어디를 잡고 끌어도 이동 (짧게 누르면 버튼 클릭 그대로) |
+| `✕` (오버레이·설정 화면) | 오버레이만 종료 | **오버레이 종료 + 앱 태스크·최근 앱 목록에서 제거** (앱 완전 종료) |
+| 핀치 확대·축소 | 창 좌표를 매 프레임 다시 계산해 흔들림 | 시작 시점의 두 손가락 거리와 **화면 절대 중점**만 사용 + 데드밴드/2px 임계값 → **흔들림 없이 부드럽게** |
+| APK | minSdk 24, arm64+armeabi-v7a, R8 미적용 | **minSdk 33(Android 13+)**, **arm64-v8a 단일**, **R8 코드·리소스 축소 + `.so` 압축 저장** |
 
 ## 다운로드 (최신 릴리스 APK)
 
@@ -34,7 +45,7 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
 3. 네이버지도·카카오맵 위에서 각도기를 원하는 위치로 옮깁니다.
    - 각도기 **가운데 허브**를 끌면 각도기가 이동합니다.
    - 두 손가락으로 **확대·축소**(핀치)하고, 두 손가락으로 끌면 함께 이동합니다.
-   - 오버레이 메뉴바의 **`⋮⋮`** 를 끌면 메뉴바 자체가 움직입니다.
+   - 오버레이 메뉴바의 **`⋮⋮`** 를 끌면 메뉴바 자체가 움직입니다. 이제 **메뉴바의 어느 곳(버튼 위 포함)** 을 잡고 끌어도 똑같이 움직이고, 짧게 누르면 그 버튼이 그대로 눌립니다.
 4. **각도 재기**: 각도기 위를 터치하거나 드래그하면 현재 활성 슬롯의 각도가 그 자리에서 바뀝니다.
 5. **`1` `2` `3` 버튼**
    - 꺼져 있는 번호를 누르면 그 슬롯이 **켜지고(0°에서 시작) 활성 슬롯**이 됩니다.
@@ -42,7 +53,7 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
    - 이미 활성인 번호를 한 번 더 누르면 **그 각도만 삭제(OFF)** 됩니다.
 6. **`지우기`**: 1·2·3 각도를 모두 초기화합니다.
 7. **`잠금`**: 오버레이가 터치를 통과시켜 지도를 자유롭게 조작할 수 있습니다. 다시 누르면 측정 모드로 돌아옵니다.
-8. **`⚙️`**: 설정 화면을 엽니다. `✕`는 오버레이를 끕니다.
+8. **`⚙️`**: 설정 화면을 엽니다. **`✕`** 는 오버레이를 끄고 앱을 **완전히 종료**합니다(최근 앱 목록에서도 사라집니다). 돌아가려면 `⚙️` 설정 화면의 **`오버레이로 돌아가기`** 를 누르세요.
 
 > 각도 기준: 화면 위쪽이 0°(N)이고 시계 방향으로 증가합니다. 오른쪽 90°(E) · 아래 180°(S) · 왼쪽 270°(W).
 
@@ -50,8 +61,10 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
 
 - **숫자 · 원 · 눈금 · 선 색상**: 흰색·검정·네이비·빨강·주황·노랑·초록·시안·파랑·보라 팔레트와 `#RRGGBB` 직접 입력. 120° 가이드선·원·눈금·숫자·각도선이 모두 이 색으로 통일됩니다.
 - **글자 크기**: `−` / `+`(0.05 단위)와 0.75x·1.00x·1.25x·1.60x 프리셋.
-- 설정은 `SharedPreferences`(`juq_overlay_settings`)에 저장되고, 실행 중인 오버레이에 즉시 반영됩니다.
-- **오버레이로 돌아가기**: 설정 화면을 닫고 오버레이만 남깁니다.
+- 설정은 누르는 즉시 `SharedPreferences`(`juq_overlay_settings`)에 저장됩니다.
+- 설정 화면이 앞에 있는 동안 오버레이는 화면에서 내려가 있어 **설정 화면을 가리지 않습니다**. 서비스와 측정 각도는 그대로 남습니다.
+- **오버레이로 돌아가기** / Android **뒤로가기**: 바뀐 색·글자 크기로 오버레이를 **즉시 다시 띄우고** 앱을 뒤로 보냅니다.
+- **`✕`**: 오버레이를 끄고 앱을 **완전히 종료**합니다(태스크·최근 앱 목록에서 제거).
 
 ## 구조
 
@@ -63,20 +76,20 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
 | `components/protractor-overlay.tsx` | 프리뷰 각도기(SVG) |
 | `lib/native-overlay.ts` | 네이티브 브리지 래퍼(웹·iOS·Expo Go에서는 안전하게 비활성) |
 | `lib/protractor-math.ts` | 각도 계산·스냅·16방위 변환 |
-| `plugins/with-android-overlay.js` | Expo Config Plugin. 권한·서비스·Kotlin 소스·`MainActivity` 실행 동작·릴리스 서명 주입 |
+| `plugins/with-android-overlay.js` | Expo Config Plugin. 권한·서비스·Kotlin 소스·`MainActivity` 실행 동작·릴리스 서명·`.so` 압축(packagingOptions) 주입 |
 | `plugins/android-overlay/kotlin/OverlayPrefs.kt` | 오버레이 설정(색·글자 크기) SharedPreferences |
 | `plugins/android-overlay/kotlin/OverlayView.kt` | 투명 360° 각도기 렌더링, 3슬롯 각도, 통일 색상·글자 크기, 허브 드래그·핀치 |
-| `plugins/android-overlay/kotlin/OverlayService.kt` | 포그라운드 서비스. 각도기 창 + 플로팅 메뉴바(`⋮⋮` `1` `2` `3` `지우기` `잠금` `⚙️` `✕`) |
-| `plugins/android-overlay/kotlin/OverlayModule.kt` | RN 브리지(`hasPermission`, `requestPermission`, `startOverlay`, `stopOverlay`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode`) |
+| `plugins/android-overlay/kotlin/OverlayService.kt` | 포그라운드 서비스. 각도기 창 + 플로팅 메뉴바(`⋮⋮` `1` `2` `3` `지우기` `잠금` `⚙️` `✕`). 메뉴바 전체 드래그, 설정 화면 동안 창 숨김(`ACTION_SUSPEND`), `✕` = 앱 종료 |
+| `plugins/android-overlay/kotlin/OverlayModule.kt` | RN 브리지(`hasPermission`, `requestPermission`, `startOverlay`, `pauseOverlay`, `stopOverlay`, `exitApp`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode`) |
 | `docs/system-overlay-requirements.md` | Android 시스템 오버레이 요구사항과 구현 메모 |
 
 ### 실행 흐름 (네이티브)
 
 `plugins/with-android-overlay.js`가 `expo prebuild` 때 생성된 `MainActivity.kt`에 `onResume`/`onNewIntent` 로직을 넣습니다.
 
-1. 오버레이의 **⚙️** → `OverlayModule.requestSettingsScreen()` 플래그를 세우고 런처 인텐트로 앱 태스크를 앞으로 가져옵니다.
+1. 오버레이의 **⚙️** → `OverlayModule.requestSettingsScreen()` 플래그를 세우고, **오버레이 창을 즉시 내린 뒤**(`ACTION_SUSPEND`) 런처 인텐트로 앱 태스크를 앞으로 가져옵니다.
 2. `MainActivity`가 그 요청을 한 번만 소비해 **설정 화면**을 보여줍니다(이때는 앱을 뒤로 보내지 않음).
-3. 그 외의 실행·복귀에서는 권한이 있으면 **오버레이 서비스를 켜고 `moveTaskToBack(true)`** 로 앱 화면을 감춥니다.
+3. 그 외의 실행·복귀에서는 권한이 있으면 **오버레이 서비스를 켜고 `moveTaskToBack(true)`** 로 앱 화면을 감춥니다. 설정 화면에서 홈/최근 앱으로 나갔다가 앱 아이콘을 다시 누르면(`onUserLeaveHint`) 설정 상태를 끝내고 **오버레이가 정상적으로 다시 뜹니다**.
 4. 권한이 없으면 Android의 ‘다른 앱 위에 표시’ 설정 화면을 **프로세스당 1회** 엽니다.
 
 ## 개발
@@ -98,6 +111,21 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
 2. `npx expo prebuild --platform android --non-interactive`로 네이티브 프로젝트를 만들고, `plugins/with-android-overlay.js`가 오버레이 권한·서비스·Kotlin 소스·`MainActivity` 실행 동작·릴리스 서명을 넣습니다.
 3. `keytool`로 릴리스 키를 만들고 `./gradlew assembleRelease`로 JS가 번들된 APK를 빌드한 뒤 `zipalign`·`apksigner`로 서명·검증합니다.
 4. APK를 워크플로 아티팩트와 GitHub Release(`apk-<run_number>` 태그)에 게시합니다.
+
+### APK 크기 (Android 13+ · arm64 전용 · R8)
+
+`app.config.ts`의 `expo-build-properties`에서 다음을 지정합니다. Play 스토어가 아니라 APK를 직접 설치하는 앱이라 필요한 부분만 광범위하게 덜어냄​니다.
+
+| 설정 | 값 | 효과 |
+| --- | --- | --- |
+| `minSdkVersion` | `33` | Android 13(API 33) 이상만 지원(구버전 호환 코드·리소스 제거) |
+| `buildArchs` | `["arm64-v8a"]` | 32비트 `armeabi-v7a` 네이티브 라이브러리 제외 |
+| `enableMinifyInReleaseBuilds` | `true` | R8 코드 축소·난독화 |
+| `enableShrinkResourcesInReleaseBuilds` | `true` | 사용하지 않는 리소스 제거 |
+| `useLegacyPackaging` | `true` | `.so`를 APK 안에서 압축 저장(`packagingOptions.jniLibs.useLegacyPackaging`) |
+| `extraProguardRules` | `-keep class com.app.juq.** { *; }` 등 | R8이 리플렉션으로 호출되는 RN 브리지·오버레이를 지우지 않게 유지 |
+
+`plugins/with-android-overlay.js`도 `android/app/build.gradle`의 `android {}`에 `packagingOptions { jniLibs { useLegacyPackaging true } }`를 한 번만 넣어 `.so` 압축을 보장합니다. 32비트 기기와 x86 에뮬레이터에서는 설치되지 않습니다.
 
 ### APK 파일 이름 (`angle360.apk`)
 

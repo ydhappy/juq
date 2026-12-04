@@ -14,9 +14,9 @@ Expo Go 및 관리형 JavaScript 앱만으로는 이 Android 시스템 창·백�
 | --- | --- |
 | `plugins/with-android-overlay.js` | Expo Config Plugin. `expo prebuild` 시 권한·서비스 선언, Kotlin 소스 복사, `MainApplication` 패키지 등록, `MainActivity` 실행 동작 주입, `android:launchMode="singleTask"` 지정. |
 | `OverlayPrefs.kt` | 오버레이 설정(통일 색상·글자 크기) SharedPreferences(`juq_overlay_settings`). |
-| `OverlayView.kt` | 투명 360° 각도기 렌더링(1°/10°/30° 눈금, 0° 강조, 항상 켜진 120° 3섹터), 슬롯 3개의 각도선(통일 색상 + 번호 캡), `1) 45.2° NE` 배지, 가운데 허브 드래그·핀치. |
-| `OverlayService.kt` | 포그라운드 서비스. `TYPE_APPLICATION_OVERLAY` 각도기 창과 플로팅 메뉴바 창(`⋮⋮` `1` `2` `3` `지우기` `잠금` `⚙️` `✕`)을 관리하고, 잠금 시 `FLAG_NOT_TOUCHABLE`을 적용한다. |
-| `OverlayModule.kt` / `OverlayPackage.kt` | RN 브리지: `hasPermission`, `requestPermission`, `startOverlay`, `stopOverlay`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode` (+ `OverlayStateChanged`·`OverlayLaunchMode` 이벤트). |
+| `OverlayView.kt` | 투명 360° 각도기 렌더링(1°/10°/30° 눈금, 0° 강조, 항상 켜진 120° 3섹터), 슬롯 3개의 각도선(통일 색상 + 번호 캡), `1) 45.2° NE` 배지, 가운데 허브 드래그, 고정 raw 중점 기준 핀치 확대·축소. |
+| `OverlayService.kt` | 포그라운드 서비스. `TYPE_APPLICATION_OVERLAY` 각도기 창과 플로팅 메뉴바 창(`⋮⋮` `1` `2` `3` `지우기` `잠금` `⚙️` `✕`)을 관리하고, 잠금 시 `FLAG_NOT_TOUCHABLE`을 적용한다. 메뉴바는 어디를 잡아도 드래그되고, 설정 화면 동안 `ACTION_SUSPEND`로 창만 내린다. |
+| `OverlayModule.kt` / `OverlayPackage.kt` | RN 브리지: `hasPermission`, `requestPermission`, `startOverlay`, `pauseOverlay`, `stopOverlay`, `exitApp`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode` (+ `OverlayStateChanged`·`OverlayLaunchMode` 이벤트). |
 | `lib/native-overlay.ts` | JS 래퍼. 웹·iOS·Expo Go에서는 안전하게 비활성 상태를 반환한다. |
 
 ### 매니페스트에 추가되는 항목
@@ -28,6 +28,8 @@ Expo Go 및 관리형 JavaScript 앱만으로는 이 Android 시스템 창·백�
 ### 빌드·배포
 
 `.github/workflows/android-apk.yml`이 `ubuntu-latest`에서 JDK 17 + Android SDK로 `expo prebuild` → `./gradlew assembleRelease`를 실행하고, CI에서 생성한 릴리스 키(`keytool`)로 `zipalign`·`apksigner` 서명한 APK를 GitHub Release에 게시한다. `EXPO_TOKEN`은 필요하지 않다. CI 자산 이름은 워크플로의 `APK_NAME`(현재 `juq-360-release.apk`)을 따르며, `package.json`·README의 로컬 빌드는 `angle360.apk`를 쓴다.
+
+APK는 Android 13(API 33) 이상 + `arm64-v8a` 전용이며, `expo-build-properties`로 R8 코드·리소스 축소를 켜고 `packagingOptions.jniLibs.useLegacyPackaging`으로 `.so`를 압축 저장한다. R8이 리플렉션 호출되는 RN 브리지(`OverlayModule`, `OverlayPackage`)를 지우지 않게 `extraProguardRules`에 `-keep class com.app.juq.** { *; }` 등이 들어간다. 오버레이는 브로드캐스트 리시버를 등록하지 않으므로 Android 13의 `RECEIVER_NOT_EXPORTED` 규칙과는 무관하다(서비스·`PendingIntent`만 사용, `PendingIntent` 플래그는 `FLAG_IMMUTABLE`).
 
 ## 공식 참고 자료
 
@@ -45,6 +47,21 @@ Expo Go 및 관리형 JavaScript 앱만으로는 이 Android 시스템 창·백�
 - 그 외에는 권한이 있을 때 `startForegroundService(ACTION_START)` 후 `moveTaskToBack(true)`로 앱 화면을 감춘다. 사용자가 보고 있던 지도·런처 위에 각도기만 남는다.
 - 권한이 없으면 `ACTION_MANAGE_OVERLAY_PERMISSION` 설정 화면을 **프로세스당 1회** 연다. 허용하고 돌아오면 `onResume`에서 권한을 다시 확인해 오버레이를 켜고 앱을 감춘다. 거부하고 돌아오면 앱 화면(권한 버튼이 있는 대체 화면)이 남는다.
 - `OverlayModule.settingsScreenActive`는 설정 화면이 떠 있는 동안 단순 복귀(`onResume`)로 앱이 사라지지 않게 막는다.
+- 사용자가 설정 화면에서 홈/최근 앱으로 나가면 `onUserLeaveHint()`가 설정 상태를 끝낸다. 앱 아이콘을 다시 누르면 `onNewIntent(forceOverlay = true)`로 오버레이가 정상적으로 다시 뜨고, 플래그가 남아 화면이 갇히지 않는다.
+
+### 설정 화면 동안 오버레이 숨김
+
+- ⚙️를 누르면 `OverlayService`가 앱 태스크를 앞으로 가져오기 **전에** `hideOverlayWindows()`로 각도기·메뉴바 창을 `WindowManager`에서 제거한다(서비스는 유지, `isSuspended = true`).
+- `MainActivity`도 설정 화면으로 들어갈 때 `OverlayService.suspendIfRunning(this)`를 호출해 이중으로 보장한다.
+- 설정 화면(`app/settings.tsx`)이 마운트될 때 `pauseOverlay()`를 호출한다(이미 숨겨져 있으면 no-op).
+- `오버레이로 돌아가기` / Android 뒤로가기 → `startOverlay()`(`ACTION_START`)로 같은 뷰 인스턴스를 다시 붙이고 바뀐 색·글자 크기를 적용한 뒤 `moveTaskToBack(true)`. 측정값·잠금·창 위치는 그대로 유지된다.
+- `isRunning`은 `isRunning && !isSuspended`로 보고되고, 대체 화면의 포그라운드 동기화는 `suspended`일 때 오버레이를 깨우지 않는다.
+
+### `✕` = 앱 완전 종료
+
+- 오버레이 메뉴바 `✕` → `OverlayModule.finishApp()` + `stopSelf()`.
+- 설정 화면 `✕` → `OverlayModule.exitApp()` (서비스 중지 + `finishApp()`).
+- `finishApp()`은 `MainActivity`가 `onResume`마다 등록해 둔 `WeakReference<Activity>`로 `finishAndRemoveTask()`·`finishAffinity()`를 호출해 태스크와 최근 앱 목록에서 앱을 지운다.
 
 ### 슬롯 3개와 `1` `2` `3` `지우기`
 
@@ -71,7 +88,20 @@ winX = startWinX + (rawX - startRawX)
 winY = startWinY + (rawY - startRawY)
 ```
 
-로 계산한다. 창 내부 상대좌표로 누적 이동하던 방식은 창이 움직이는 순간 좌표 기준이 같이 움직여 흔들렸다. 드래그 판정 임계값은 10dp이고, `ScaleGestureDetector`가 핀치를 시작하면 진행 중인 드래그를 끝낸 뒤 멀티터치가 끝날 때까지 창 이동을 막는다(`suppressTouch`). 플로팅 메뉴바도 같은 raw 좌표 방식으로 움직이며 화면 밖으로 나가지 않게 클램프한다.
+로 계산한다. 창 내부 상대좌표로 누적 이동하던 방식은 창이 움직이는 순간 좌표 기준이 같이 움직여 흔들렸다. 드래그 판정 임계값은 10dp이고, `ScaleGestureDetector`가 핀치를 시작하면 진행 중인 드래그를 끝낸 뒤 멀티터치가 끝날 때까지 창 이동을 막는다(`suppressTouch`). 플로팅 메뉴바도 같은 raw 좌표 방식으로 움직이며 화면 밖으로 나가지 않게 클램프한다. v3.1부터는 `⋮⋮`·`360도` 라벨뿐 아니라 **메뉴바 컨테이너(`ControlBar`) 전체**가 드래그 핸들이다. `onInterceptTouchEvent`가 `ACTION_DOWN`의 raw 좌표를 기억했다가 이동이 시스템 `touchSlop`(약 8dp)을 넘으면 자식에게 `CANCEL`을 보내고 창을 움직이며, 그보다 짧은 누름은 그대로 버튼 클릭으로 전달된다.
+
+### 핀치 확대·축소 안정화 (v3.1)
+
+이전 구현은 `ScaleGestureDetector`의 뷰 로컬 `focusX/focusY`와 `scaleFactor`로 창의 `x·y·width·height`를 매 프레임 바꿨다. 창이 커지고 움직이는 순간 다음 프레임의 로컬 좌표 기준도 같이 바뀌어 **피드백 루프**가 생겼고, 이것이 확대/축소 중 각도기가 흔들리는 원인이었다.
+
+이제는 두 번째 손가락이 닿는 순간의 값만 쓴다.
+
+1. `beginPinch()`: 두 손가락 사이 거리(`pinchStartSpan`), 현재 창 크기(`pinchStartSize`)를 고정한다.
+2. `updatePinch()`: 목표 크기 = `pinchStartSize × (현재 span / 시작 span)`. 변화량이 `max(2px, pinchStartSize × 0.008)`보다 작으면 무시(데드밴드)하고, 남은 차이의 절반만 따라가 스무딩한다.
+3. 창 위치는 **두 손가락의 raw 중점**(`event.getRawX(1)` 등)을 중심으로만 계산한다. raw 좌표는 창 위치·크기와 무관하므로 피드백이 생기지 않는다.
+4. 서비스는 `sizePx`가 2px 미만, 중심이 1px 미만 움직였으면 `updateViewLayout`을 아예 호출하지 않는다.
+
+핀치 중에는 한 손가락 남은 상태를 무시하고, 모든 손가락이 떨어질 때까지 측정·드래그를 막아 각도가 튀지 않는다.
 
 ### 터치 충돌 정리
 
@@ -80,5 +110,5 @@ winY = startWinY + (rawY - startRawY)
 | 각도기 안쪽 | 활성 슬롯의 각도 변경(누르는 즉시, 드래그하면 연속) |
 | 각도기 가운데 허브(반경 44dp) | 오버레이 창 이동 |
 | 두 손가락 | 확대·축소 + 초점 이동 |
-| 메뉴바 `⋮⋮`·`360도` 라벨 | 메뉴바 이동 |
-| 메뉴바 버튼 | 슬롯 전환·지우기·잠금·설정·종료 |
+| 메뉴바 `⋮⋮`·`360도` 라벨·버튼 사이 여백 | 메뉴바 이동 |
+| 메뉴바 버튼을 짧게 누름 | 슬롯 전환·지우기·잠금·설정·종료 |

@@ -137,6 +137,9 @@ export default function HomeScreen() {
    * Runs on launch and every time the app comes back to the foreground: if the overlay permission is
    * granted and the service is not running yet, start it. The native MainActivity owns the launch
    * flow (auto permission screen, hiding the app screen), so this only keeps state in sync.
+   *
+   * A suspended overlay means the settings screen is in front: it must stay hidden there, so this
+   * never wakes it up.
    */
   const syncOverlayOnForeground = useCallback(async () => {
     if (!isNativeOverlaySupported || autoForegroundBusy.current) return;
@@ -144,7 +147,7 @@ export default function HomeScreen() {
     try {
       const state = await getOverlayState();
       setSystemOverlay(state);
-      if (state.running) return;
+      if (state.running || state.suspended) return;
       if (state.permission) {
         const started = await startSystemOverlay();
         if (started) {

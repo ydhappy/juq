@@ -8,9 +8,9 @@ import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.view.MotionEvent
-import android.view.ScaleGestureDetector
 import android.view.View
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -42,7 +42,13 @@ class OverlayView(context: Context) : View(context) {
 
         fun onDragEnd()
 
-        fun onScaleRequested(sizePx: Int)
+        /**
+         * A pinch asks for a window of [sizePx] kept centred on the fixed screen point
+         * ([centerRawX], [centerRawY]) — the raw midpoint of the two fingers. Raw screen coordinates
+         * never depend on the window position, so resizing the window cannot feed back into the
+         * next gesture event and make the dial shake.
+         */
+        fun onScaleRequested(centerRawX: Float, centerRawY: Float, sizePx: Int)
 
         /** Slot values in fixed order 1·2·3 (`null` = slot off) plus the active slot index (-1 none). */
         fun onReadingsChanged(slots: Array<Float?>, activeSlot: Int)
@@ -116,32 +122,11 @@ class OverlayView(context: Context) : View(context) {
     private var pinching = false
     private var suppressTouch = false
 
-    private val scaleDetector = ScaleGestureDetector(
-        context,
-        object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
-            override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
-                pinching = true
-                suppressTouch = true
-                measuring = false
-                endDrag()
-                listener?.onDragStart(detector.focusX, detector.focusY)
-                return true
-            }
-
-            override fun onScale(detector: ScaleGestureDetector): Boolean {
-                // Pinch zooms around the centre and follows the two fingers (pan) at the same time.
-                listener?.onDrag(detector.focusX, detector.focusY)
-                val target = (width * detector.scaleFactor).roundToInt()
-                listener?.onScaleRequested(target)
-                return true
-            }
-
-            override fun onScaleEnd(detector: ScaleGestureDetector) {
-                pinching = false
-                endDrag()
-            }
-        },
-    )
+    // Pinch bookkeeping: everything below is measured in raw screen pixels at the moment the second
+    // finger lands, and the window is only ever placed from those fixed values.
+    private var pinchStartSpan = 0f
+    private var pinchStartSize = 0f
+    private var lastPinchSize = 0f
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -598,12 +583,91 @@ class OverlayView(context: Context) : View(context) {
         draggingFromHub = false
     }
 
+    // ---------------------------------------------------------------- pinch (zoom)
+
+    private fun spanOf(event: MotionEvent): Float =
+        if (event.pointerCount < 2) {
+            0f
+        } else {
+            hypot(event.getX(1) - event.getX(0), event.getY(1) - event.getY(0))
+        }
+
+    /** Raw screen midpoint of the fingers; independent of where the window currently is. */
+    private fun rawMidpoint(event: MotionEvent): Pair<Float, Float> {
+        val count = event.pointerCount.coerceAtLeast(1)
+        var x = 0f
+        var y = 0f
+        for (index in 0 until count) {
+            x += event.getRawX(index)
+            y += event.getRawY(index)
+        }
+        return Pair(x / count, y / count)
+    }
+
+    /**
+     * Locks the zoom to the values at the moment the second finger lands: the span between the
+     * fingers and the window size then in use. Every later frame is computed from these, never from
+     * the window that the previous frame just moved.
+     */
+    private fun beginPinch(event: MotionEvent) {
+        pinching = true
+        suppressTouch = true
+        measuring = false
+        endDrag()
+        if (event.pointerCount < 2) return
+        pinchStartSpan = spanOf(event).coerceAtLeast(dp(16f))
+        pinchStartSize = width.toFloat().coerceAtLeast(1f)
+        lastPinchSize = pinchStartSize
+    }
+
+    private fun updatePinch(event: MotionEvent) {
+        if (event.pointerCount < 2 || pinchStartSpan <= 0f) return
+        val midpoint = rawMidpoint(event)
+        val target = pinchStartSize * (spanOf(event) / pinchStartSpan)
+        // Deadband against finger tremor, then follow only half of each remaining gap so a single
+        // noisy frame cannot jump the window.
+        val minimumStep = max(2f, pinchStartSize * 0.008f)
+        val next = if (abs(target - lastPinchSize) >= minimumStep) {
+            lastPinchSize + (target - lastPinchSize) * 0.5f
+        } else {
+            lastPinchSize
+        }
+        lastPinchSize = next
+        listener?.onScaleRequested(midpoint.first, midpoint.second, next.roundToInt())
+    }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        scaleDetector.onTouchEvent(event)
-        if (pinching || event.pointerCount > 1) {
+        if (event.pointerCount > 1) {
+            when (event.actionMasked) {
+                MotionEvent.ACTION_POINTER_DOWN -> if (!pinching) {
+                    beginPinch(event)
+                    return true
+                }
+
+                MotionEvent.ACTION_MOVE -> if (pinching) {
+                    updatePinch(event)
+                    return true
+                }
+            }
+            // Any other multi-touch event belongs to the zoom gesture and must not measure or drag.
             suppressTouch = true
             measuring = false
             endDrag()
+            return true
+        }
+        if (pinching) {
+            // One finger is left after a zoom: ignore it until the whole gesture ends, so the angle
+            // does not jump when the second finger lifts.
+            when (event.actionMasked) {
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    pinching = false
+                    suppressTouch = false
+                    measuring = false
+                    endDrag()
+                }
+
+                else -> Unit
+            }
             return true
         }
         when (event.actionMasked) {

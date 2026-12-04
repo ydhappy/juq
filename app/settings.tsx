@@ -8,9 +8,13 @@ import {
   DEFAULT_OVERLAY_SETTINGS,
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
+  exitApp,
   getOverlaySettings,
   moveTaskToBack,
+  pauseSystemOverlay,
   setOverlaySettings,
+  startSystemOverlay,
+  stopSystemOverlay,
   type OverlaySettings,
 } from "@/lib/native-overlay";
 
@@ -125,6 +129,12 @@ export default function SettingsScreen() {
     };
   }, []);
 
+  // 설정 화면이 앞에 있는 동안에는 오버레이가 이 화면을 가리지 않게 즉시 내린다.
+  // (서비스와 측정 각도는 그대로 두고 창만 숨기므로, 돌아가면 각도가 살아 있다.)
+  useEffect(() => {
+    void pauseSystemOverlay();
+  }, []);
+
   const apply = useCallback(async (next: OverlaySettings) => {
     setSettings(next);
     setHexInput(next.accentColor);
@@ -149,9 +159,27 @@ export default function SettingsScreen() {
     void apply({ ...settings, textScale: clampTextScale(value) });
   };
 
+  // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
   const leave = useCallback(async () => {
+    const started = await startSystemOverlay();
+    if (!started) {
+      // 권한이 없거나 네이티브 모듈이 없는 빌드: 앱 화면으로 돌아가 권한 안내를 보여 준다.
+      router.replace("/");
+      return;
+    }
     const moved = await moveTaskToBack();
     if (!moved) {
+      // 활동이 없어 앱을 내릴 수 없으면, 설정 화면 위에 오버레이가 남지 않게 다시 숨긴다.
+      await stopSystemOverlay();
+      router.replace("/");
+    }
+  }, [router]);
+
+  // 설정 화면의 ✕: 오버레이를 끄고 앱을 완전히 종료한다.
+  const closeApp = useCallback(async () => {
+    const exited = await exitApp();
+    if (!exited) {
+      await stopSystemOverlay();
       router.replace("/");
     }
   }, [router]);
@@ -177,7 +205,12 @@ export default function SettingsScreen() {
               <Text style={styles.title}>360도 설정</Text>
               <Text style={styles.subtitle}>각도기 오버레이 표시 방식</Text>
             </View>
-            <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}>
+            <Pressable
+              onPress={() => void closeApp()}
+              accessibilityRole="button"
+              accessibilityLabel="앱 종료"
+              style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}
+            >
               <Text style={styles.closeButtonText}>✕</Text>
             </Pressable>
           </View>
@@ -269,7 +302,7 @@ export default function SettingsScreen() {
 
           <Text style={styles.note}>
             {loaded
-              ? "설정은 저장되어 실행 중인 오버레이에 바로 적용됩니다. 오버레이가 꺼져 있으면 다음에 켤 때 적용됩니다."
+              ? "설정은 누르는 즉시 저장됩니다. '오버레이로 돌아가기'를 누르면 바뀐 설정으로 오버레이가 다시 나타나고, ✕를 누르면 앱이 완전히 종료됩니다."
               : "저장된 설정을 불러오는 중입니다…"}
           </Text>
         </ScrollView>
