@@ -18,7 +18,7 @@ env:
   EXPO_NO_TELEMETRY: "1"
   EXPO_NO_GIT_STATUS: "1"
   CI: "1"
-  APK_NAME: juq-360-release.apk
+    APK_NAME: angle360.apk
 
 jobs:
   build-apk:
@@ -70,17 +70,12 @@ jobs:
 
       - name: Create release signing keystore
         env:
+          KEYSTORE_BASE64: ${{ secrets.JUQ_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          PASS="${KEYSTORE_PASSWORD:-juq360release}"
-          keytool -genkeypair -v \
-            -keystore "$RUNNER_TEMP/juq-release.jks" \
-            -storetype PKCS12 \
-            -alias juq \
-            -keyalg RSA -keysize 2048 -validity 10000 \
-            -storepass "$PASS" -keypass "$PASS" \
-            -dname "CN=Juq 360, OU=Juq, O=Juq, L=Seoul, ST=Seoul, C=KR"
+          echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/juq-release.jks"
+          
 
       - name: Configure release signing
         env:
