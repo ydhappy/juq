@@ -238,11 +238,11 @@ class OverlayService : Service(), OverlayView.Listener {
         screenHeight = metrics.heightPixels
     }
 
+    @Suppress("DEPRECATION")
     private fun overlayWindowType(): Int =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
         } else {
-            @Suppress("DEPRECATION")
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
@@ -365,6 +365,7 @@ class OverlayService : Service(), OverlayView.Listener {
         manager.createNotificationChannel(channel)
     }
 
+    @Suppress("DEPRECATION")
     private fun buildNotification(): Notification {
         val launchIntent = packageManager.getLaunchIntentForPackage(packageName)
         val contentIntent = launchIntent?.let {
@@ -384,7 +385,6 @@ class OverlayService : Service(), OverlayView.Listener {
         val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
-            @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
         return builder
