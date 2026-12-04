@@ -8,7 +8,13 @@ try {
   configPlugins = require("expo/config-plugins");
 }
 
-const { withAndroidManifest, withAppBuildGradle, withDangerousMod, withMainApplication } = configPlugins;
+const {
+  withAndroidManifest,
+  withAppBuildGradle,
+  withDangerousMod,
+  withGradleProperties,
+  withMainApplication,
+} = configPlugins;
 
 const PERMISSIONS = [
   "android.permission.SYSTEM_ALERT_WINDOW",
@@ -215,10 +221,33 @@ function withOverlayReleaseSigning(config) {
   });
 }
 
+function withOverlayGradleProperties(config) {
+  return withGradleProperties(config, (cfg) => {
+    const properties = (cfg.modResults || []).filter(
+      (item) => !(item.type === "property" && item.key === "org.gradle.jvmargs"),
+    );
+    properties.push({
+      type: "property",
+      key: "org.gradle.jvmargs",
+      value: "-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8",
+    });
+    // The CI workflow appends a line to gradle.properties after prebuild. Keep a comment as the
+    // last entry so that append cannot corrupt the previous value (a missing trailing newline
+    // would otherwise merge both lines and crash the Expo root project plugin).
+    properties.push({
+      type: "comment",
+      value: "juq: keep this comment last, the CI workflow appends gradle properties after prebuild",
+    });
+    cfg.modResults = properties;
+    return cfg;
+  });
+}
+
 module.exports = function withAndroidOverlay(config) {
   config = withOverlayManifest(config);
   config = withOverlaySources(config);
   config = withOverlayApplicationRegistration(config);
   config = withOverlayReleaseSigning(config);
+  config = withOverlayGradleProperties(config);
   return config;
 };
