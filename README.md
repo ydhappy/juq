@@ -23,6 +23,8 @@ https://github.com/ydhappy/juq/releases/latest/download/angle360.apk
 
 CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴리스에 `angle360.apk` 이름으로도 올려 두어 위 고정 링크로 받을 수 있습니다. (`angle360.apk`가 아직 없다면 `https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk`를 사용하세요.)
 
+검증된 릴리스(2026-12-04, run `47349205552`, 릴리스 `apk-20`): 두 파일 모두 50,660,857 bytes(49MB), `com.app.juq` versionCode 1 / versionName 1.0.0, minSdk 24 / targetSdk 36, `apksigner verify` 통과(V2 서명 `CN=Juq 360`, CI 키스토어). 앱 라벨이 `360도`로 바뀐 것과 네이티브 오버레이 문자열(`juq_overlay_settings`, `OverlayPrefs`, `터치: 각도`)·JS 번들(`360도 설정`, `accentColor`, `moveTaskToBack`)이 v3 코드로 빴드된 것을 APK 안에서 확인했습니다.
+
 ## 설치와 사용
 
 1. 위 링크에서 `angle360.apk`를 내려받아 설치합니다. (Android 설정에서 ‘출처를 알 수 없는 앱’ 허용 필요)
