@@ -18,7 +18,7 @@
     "ios": "expo start --ios",
     "qr": "node scripts/generate_qr.mjs",
     "apk:build": "npx eas-cli@latest build --platform android --profile preview",
-    "apk:release": "npx expo prebuild --platform android --non-interactive && cd android && ./gradlew assembleRelease"
+    "apk:release": "npx expo prebuild --platform android --non-interactive && cd android && ./gradlew assembleRelease && cd .. && node -e \"require('node:fs').copyFileSync('android/app/build/outputs/apk/release/app-release.apk','angle360.apk'); console.log('angle360.apk ready')\""
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.3",

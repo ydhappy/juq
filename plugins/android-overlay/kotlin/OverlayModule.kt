@@ -17,7 +17,10 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 /**
  * React Native bridge for the system overlay:
  * hasPermission / requestPermission / startOverlay / stopOverlay / isRunning / setLocked /
- * setSectors / clearAngles.
+ * clearAngles / getSettings / setSettings / moveTaskToBack / consumeLaunchMode.
+ *
+ * It also carries the launch mode between the native [MainActivity] (which decides whether the app
+ * opens on the overlay or on the settings screen) and JavaScript.
  */
 class OverlayModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -25,12 +28,46 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
     companion object {
         const val NAME = "OverlayModule"
         const val EVENT_STATE_CHANGED = "OverlayStateChanged"
+        const val EVENT_LAUNCH_MODE = "OverlayLaunchMode"
+
+        const val LAUNCH_MODE_OVERLAY = "overlay"
+        const val LAUNCH_MODE_SETTINGS = "settings"
 
         @Volatile
         private var instance: OverlayModule? = null
 
-        fun emitState(running: Boolean, locked: Boolean, sectors: Boolean, angles: String) {
-            instance?.sendState(running, locked, sectors, angles)
+        @Volatile
+        private var pendingLaunchMode: String = LAUNCH_MODE_OVERLAY
+
+        /** True while MainActivity is being shown as the settings screen (so it must not hide). */
+        @Volatile
+        var settingsScreenActive: Boolean = false
+            private set
+
+        @Volatile
+        private var settingsRequested: Boolean = false
+
+        /** Called by the overlay's ⚙️ chip right before it brings the app task forward. */
+        fun requestSettingsScreen() {
+            settingsRequested = true
+        }
+
+        /** MainActivity consumes the request once, so a plain resume does not reopen settings. */
+        fun consumeSettingsRequest(): Boolean {
+            val requested = settingsRequested
+            settingsRequested = false
+            return requested
+        }
+
+        fun emitState(running: Boolean, locked: Boolean, angles: String, slots: String, activeSlot: Int) {
+            instance?.sendState(running, locked, angles, slots, activeSlot)
+        }
+
+        /** Called by MainActivity for every launch/intent it handles. */
+        fun notifyLaunchMode(mode: String) {
+            pendingLaunchMode = mode
+            settingsScreenActive = mode == LAUNCH_MODE_SETTINGS
+            instance?.sendLaunchMode(mode)
         }
     }
 
@@ -75,7 +112,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         if (!canDrawOverlays()) {
             promise.reject(
                 "overlay_permission_missing",
-                "다른 앱 위에 표시 권한이 없습니다. Android 설정에서 Juq 360의 권한을 허용해 주세요.",
+                "다른 앱 위에 표시 권한이 없습니다. Android 설정에서 360도의 권한을 허용해 주세요.",
             )
             return
         }
@@ -111,7 +148,10 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         state.putBoolean("running", OverlayService.isRunning)
         state.putBoolean("locked", OverlayService.isLocked)
         state.putBoolean("permission", canDrawOverlays())
+        state.putBoolean("sectors", true)
         state.putString("angles", OverlayService.activeReadings)
+        state.putString("slots", OverlayService.slotReadings)
+        state.putInt("activeSlot", OverlayService.activeSlotIndex)
         promise.resolve(state)
     }
 
@@ -128,16 +168,6 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
-    fun setSectors(enabled: Boolean, promise: Promise) {
-        if (!OverlayService.isRunning) {
-            promise.reject("overlay_not_running", "오버레이가 실행 중이 아닙니다.")
-            return
-        }
-        sendServiceAction(OverlayService.ACTION_TOGGLE_SECTORS)
-        promise.resolve(true)
-    }
-
-    @ReactMethod
     fun clearAngles(promise: Promise) {
         if (!OverlayService.isRunning) {
             promise.reject("overlay_not_running", "오버레이가 실행 중이 아닙니다.")
@@ -147,9 +177,68 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(true)
     }
 
+    /** Settings screen: reads the saved colour and text scale. */
+    @ReactMethod
+    fun getSettings(promise: Promise) {
+        try {
+            val map: WritableMap = Arguments.createMap()
+            map.putString("accentColor", OverlayPrefs.toHex(OverlayPrefs.accentColor(reactContext)))
+            map.putDouble("textScale", OverlayPrefs.textScale(reactContext).toDouble())
+            promise.resolve(map)
+        } catch (error: Exception) {
+            promise.reject("overlay_settings_read_failed", error.message, error)
+        }
+    }
+
+    /**
+     * Settings screen: saves the colour and text scale and pushes them into the running service.
+     * Passing an empty colour keeps the saved one, so the screen can update only the text scale.
+     */
+    @ReactMethod
+    fun setSettings(accentColor: String, textScale: Double, promise: Promise) {
+        try {
+            val parsed = if (accentColor.isBlank()) null else OverlayPrefs.parseHex(accentColor)
+            if (!accentColor.isBlank() && parsed == null) {
+                promise.reject("invalid_color", "색상은 #RRGGBB 형식으로 입력해 주세요.")
+                return
+            }
+            OverlayPrefs.save(reactContext, parsed, textScale.toFloat())
+            if (OverlayService.isRunning) {
+                sendServiceAction(OverlayService.ACTION_APPLY_SETTINGS)
+            }
+            promise.resolve(true)
+        } catch (error: Exception) {
+            promise.reject("overlay_settings_save_failed", error.message, error)
+        }
+    }
+
+    /** Used by the settings screen's "오버레이로 돌아가기" button. */
+    @ReactMethod
+    fun moveTaskToBack(promise: Promise) {
+        val activity = currentActivity
+        if (activity == null) {
+            promise.resolve(false)
+            return
+        }
+        settingsScreenActive = false
+        activity.runOnUiThread {
+            try {
+                activity.moveTaskToBack(true)
+            } catch (_: Exception) {
+            }
+        }
+        promise.resolve(true)
+    }
+
+    /** "settings" when the app was opened from the overlay's ⚙️, otherwise "overlay". */
+    @ReactMethod
+    fun consumeLaunchMode(promise: Promise) {
+        promise.resolve(pendingLaunchMode)
+    }
+
     @ReactMethod
     fun addListener(eventName: String) {
-        // Required by NativeEventEmitter; the module emits OverlayStateChanged events.
+        // Required by NativeEventEmitter; the module emits OverlayStateChanged / OverlayLaunchMode.
     }
 
     @ReactMethod
@@ -168,14 +257,16 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
 
     private fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(reactContext)
 
-    private fun sendState(running: Boolean, locked: Boolean, sectors: Boolean, angles: String) {
+    private fun sendState(running: Boolean, locked: Boolean, angles: String, slots: String, activeSlot: Int) {
         mainHandler.post {
             try {
                 val payload: WritableMap = Arguments.createMap().apply {
                     putBoolean("running", running)
                     putBoolean("locked", locked)
-                    putBoolean("sectors", sectors)
+                    putBoolean("sectors", true)
                     putString("angles", angles)
+                    putString("slots", slots)
+                    putInt("activeSlot", activeSlot)
                     putBoolean("permission", canDrawOverlays())
                 }
                 reactContext
@@ -183,6 +274,21 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
                     .emit(EVENT_STATE_CHANGED, payload)
             } catch (_: Exception) {
                 // JS context may already be gone; the next isRunning() poll reconciles state.
+            }
+        }
+    }
+
+    private fun sendLaunchMode(mode: String) {
+        mainHandler.post {
+            try {
+                val payload: WritableMap = Arguments.createMap().apply {
+                    putString("mode", mode)
+                }
+                reactContext
+                    .getJSModule(DeviceEventManagerModule.RCTDeviceEventEmitter::class.java)
+                    .emit(EVENT_LAUNCH_MODE, payload)
+            } catch (_: Exception) {
+                // No JS bridge yet; consumeLaunchMode() delivers the pending mode later.
             }
         }
     }

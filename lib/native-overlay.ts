@@ -7,10 +7,34 @@ export type OverlayState = {
   permission: boolean;
   running: boolean;
   locked: boolean;
+  /** The 120° guide is always on in v3; kept for callers that still read it. */
   sectors: boolean;
   /** Angles currently pinned in the system overlay, oldest slot first. */
   angles: number[];
+  /** All three slots: number for a slot that is on, null for a slot that is off. */
+  slots: (number | null)[];
+  /** 0·1·2 for the selected slot, -1 when none is selected. */
+  activeSlot: number;
 };
+
+/** What the native 360° overlay draws with. */
+export type OverlaySettings = {
+  /** "#RRGGBB" — one colour for ring, ticks, numbers, 120° guides and angle lines. */
+  accentColor: string;
+  /** Text scale, 0.75 – 1.6. */
+  textScale: number;
+};
+
+/** "settings" when the app was opened from the overlay's ⚙️, otherwise "overlay". */
+export type OverlayLaunchMode = "overlay" | "settings";
+
+export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
+  accentColor: "#F7FAFC",
+  textScale: 1,
+};
+
+export const MIN_TEXT_SCALE = 0.75;
+export const MAX_TEXT_SCALE = 1.6;
 
 type NativeOverlayPayload = {
   running?: boolean;
@@ -19,6 +43,9 @@ type NativeOverlayPayload = {
   permission?: boolean;
   /** "45.2|165.0" — active readings joined by a pipe. */
   angles?: string;
+  /** "45.2|_|165.0" — all three slots, "_" for a slot that is off. */
+  slots?: string;
+  activeSlot?: number;
 };
 
 type NativeOverlayModule = {
@@ -28,8 +55,11 @@ type NativeOverlayModule = {
   stopOverlay: () => Promise<boolean>;
   isRunning: () => Promise<NativeOverlayPayload>;
   setLocked?: (locked: boolean) => Promise<boolean>;
-  setSectors?: (enabled: boolean) => Promise<boolean>;
   clearAngles?: () => Promise<boolean>;
+  getSettings?: () => Promise<{ accentColor?: string; textScale?: number }>;
+  setSettings?: (accentColor: string, textScale: number) => Promise<boolean>;
+  moveTaskToBack?: () => Promise<boolean>;
+  consumeLaunchMode?: () => Promise<string>;
 };
 
 function parseAngles(raw: unknown): number[] {
@@ -38,6 +68,16 @@ function parseAngles(raw: unknown): number[] {
     .split("|")
     .map((value) => Number.parseFloat(value))
     .filter((value) => Number.isFinite(value));
+}
+
+function parseSlots(raw: unknown): (number | null)[] {
+  if (typeof raw !== "string") return [null, null, null];
+  const slots = raw.split("|").slice(0, 3).map((value) => {
+    const parsed = Number.parseFloat(value);
+    return Number.isFinite(parsed) ? parsed : null;
+  });
+  while (slots.length < 3) slots.push(null);
+  return slots;
 }
 
 const nativeOverlay = NativeModules.OverlayModule as NativeOverlayModule | undefined;
@@ -50,8 +90,10 @@ export const IDLE_OVERLAY_STATE: OverlayState = {
   permission: false,
   running: false,
   locked: false,
-  sectors: false,
+  sectors: true,
   angles: [],
+  slots: [null, null, null],
+  activeSlot: -1,
 };
 
 function supportedIdle(): OverlayState {
@@ -70,8 +112,10 @@ export async function getOverlayState(): Promise<OverlayState> {
       permission: Boolean(permission),
       running: Boolean(running?.running),
       locked: Boolean(running?.locked),
-      sectors: Boolean(running?.sectors),
+      sectors: true,
       angles: parseAngles(running?.angles),
+      slots: parseSlots(running?.slots),
+      activeSlot: typeof running?.activeSlot === "number" ? running.activeSlot : -1,
     };
   } catch {
     return supportedIdle();
@@ -115,15 +159,6 @@ export async function setSystemOverlayLocked(locked: boolean): Promise<boolean> 
   }
 }
 
-export async function setSystemOverlaySectors(enabled: boolean): Promise<boolean> {
-  if (!nativeOverlay?.setSectors) return false;
-  try {
-    return await nativeOverlay.setSectors(enabled);
-  } catch {
-    return false;
-  }
-}
-
 export async function clearSystemOverlayAngles(): Promise<boolean> {
   if (!nativeOverlay?.clearAngles) return false;
   try {
@@ -133,7 +168,73 @@ export async function clearSystemOverlayAngles(): Promise<boolean> {
   }
 }
 
-/** Subscribes to lock / sector / running / reading changes pushed by the Android service. */
+/** Colour and text scale of the native overlay, read from SharedPreferences. */
+export async function getOverlaySettings(): Promise<OverlaySettings> {
+  if (!nativeOverlay?.getSettings) return DEFAULT_OVERLAY_SETTINGS;
+  try {
+    const stored = await nativeOverlay.getSettings();
+    const accentColor = typeof stored?.accentColor === "string" && stored.accentColor.length > 0
+      ? stored.accentColor
+      : DEFAULT_OVERLAY_SETTINGS.accentColor;
+    const textScale = typeof stored?.textScale === "number" && Number.isFinite(stored.textScale)
+      ? Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, stored.textScale))
+      : DEFAULT_OVERLAY_SETTINGS.textScale;
+    return { accentColor, textScale };
+  } catch {
+    return DEFAULT_OVERLAY_SETTINGS;
+  }
+}
+
+/**
+ * Saves colour and text scale and pushes them into the running overlay, so the change is visible
+ * on top of the map right away.
+ */
+export async function setOverlaySettings(settings: OverlaySettings): Promise<boolean> {
+  if (!nativeOverlay?.setSettings) return false;
+  try {
+    return await nativeOverlay.setSettings(settings.accentColor, settings.textScale);
+  } catch {
+    return false;
+  }
+}
+
+/** Leaves the settings screen so only the overlay stays on screen. */
+export async function moveTaskToBack(): Promise<boolean> {
+  if (!nativeOverlay?.moveTaskToBack) return false;
+  try {
+    return await nativeOverlay.moveTaskToBack();
+  } catch {
+    return false;
+  }
+}
+
+/** "settings" on a cold start that came from the overlay's ⚙️. */
+export async function consumeLaunchMode(): Promise<OverlayLaunchMode> {
+  if (!nativeOverlay?.consumeLaunchMode) return "overlay";
+  try {
+    const mode = await nativeOverlay.consumeLaunchMode();
+    return mode === "settings" ? "settings" : "overlay";
+  } catch {
+    return "overlay";
+  }
+}
+
+/** Fires when ⚙️ is pressed on the overlay while the app is already running. */
+export function subscribeLaunchMode(
+  listener: (mode: OverlayLaunchMode) => void,
+): EventSubscription | null {
+  if (!nativeOverlay) return null;
+  try {
+    const emitter = new NativeEventEmitter(nativeOverlay as never);
+    return emitter.addListener("OverlayLaunchMode", (payload: { mode?: string }) => {
+      listener(payload?.mode === "settings" ? "settings" : "overlay");
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Subscribes to lock / running / reading changes pushed by the Android service. */
 export function subscribeOverlayState(
   listener: (state: Partial<OverlayState>) => void,
 ): EventSubscription | null {
@@ -145,8 +246,9 @@ export function subscribeOverlayState(
       if (typeof payload?.permission === "boolean") next.permission = payload.permission;
       if (typeof payload?.running === "boolean") next.running = payload.running;
       if (typeof payload?.locked === "boolean") next.locked = payload.locked;
-      if (typeof payload?.sectors === "boolean") next.sectors = payload.sectors;
       if (typeof payload?.angles === "string") next.angles = parseAngles(payload.angles);
+      if (typeof payload?.slots === "string") next.slots = parseSlots(payload.slots);
+      if (typeof payload?.activeSlot === "number") next.activeSlot = payload.activeSlot;
       listener(next);
     });
   } catch {

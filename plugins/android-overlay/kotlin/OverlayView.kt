@@ -22,16 +22,19 @@ import kotlin.math.sin
 /**
  * Transparent 360 degree protractor drawn on top of other apps.
  *
- * - Short tap / long press: measure the bearing from the protractor centre and keep it as one of up
- *   to three readings (1 red, 2 blue, 3 green; a fourth measurement replaces slot 1 again).
- * - One finger drag: move the overlay window. Movement is driven by raw screen coordinates so the
- *   window follows the finger without the jitter that relative event.x/event.y produced.
- * - Two finger pinch: resize the overlay window (window movement pauses while pinching).
+ * v3 behaviour
+ * - The 120° three-sector guide is always drawn (the old 120° toggle is gone).
+ * - Three reading slots (1 · 2 · 3). The floating bar of [OverlayService] switches the active slot
+ *   and deletes a slot by pressing the same number twice; [toggleSlot] holds that logic.
+ * - A touch or a drag on the dial sets the angle of the active slot, so any reading can be moved
+ *   freely. Dragging the centre hub moves the window, and a two finger pinch zooms and pans it.
+ * - Ring, ticks, numbers, 120° guides and the reading lines all use one accent colour and one text
+ *   scale, both read from [OverlayPrefs] and pushed in by the service.
  */
 class OverlayView(context: Context) : View(context) {
 
     interface Listener {
-        /** A single finger drag passed the touch threshold; rawX/rawY are absolute screen pixels. */
+        /** A drag on the centre hub started; rawX/rawY are absolute screen pixels. */
         fun onDragStart(rawX: Float, rawY: Float)
 
         /** Absolute screen position of the dragging finger. */
@@ -41,19 +44,22 @@ class OverlayView(context: Context) : View(context) {
 
         fun onScaleRequested(sizePx: Int)
 
-        fun onMeasured(angle: Float)
-
-        fun onReadingsChanged(angles: FloatArray)
+        /** Slot values in fixed order 1·2·3 (`null` = slot off) plus the active slot index (-1 none). */
+        fun onReadingsChanged(slots: Array<Float?>, activeSlot: Int)
     }
 
     companion object {
         const val MAX_READINGS = 3
 
+        /** Slot colours are only used by the in-app preview; the overlay itself draws in one colour. */
         val READING_COLORS = intArrayOf(
             Color.parseColor("#FF4D4F"),
             Color.parseColor("#2E7CF6"),
             Color.parseColor("#22C55E"),
         )
+
+        private val INK = Color.parseColor("#0D1B2A")
+        private val PAPER = Color.parseColor("#F7FAFC")
 
         fun formatLabel(index: Int, angle: Float): String =
             String.format(Locale.US, "%d) %.1f° %s", index + 1, angle, compassPoint(angle))
@@ -71,46 +77,60 @@ class OverlayView(context: Context) : View(context) {
 
     var listener: Listener? = null
 
-    var showSectors: Boolean = false
-        set(value) {
-            field = value
-            invalidate()
-        }
-
     var locked: Boolean = false
         set(value) {
             field = value
             invalidate()
         }
 
+    /** Unified colour of ring, ticks, numbers, 120° guides and reading lines. */
+    var accentColor: Int = OverlayPrefs.DEFAULT_ACCENT_COLOR
+        set(value) {
+            field = value
+            invalidate()
+        }
+
+    /** Multiplier applied to every text size drawn on the dial. */
+    var textScale: Float = OverlayPrefs.DEFAULT_TEXT_SCALE
+        set(value) {
+            field = value.coerceIn(OverlayPrefs.MIN_TEXT_SCALE, OverlayPrefs.MAX_TEXT_SCALE)
+            invalidate()
+        }
+
+    /** Slot 0 = 1st reading, 1 = 2nd, 2 = 3rd. -1 means "no slot selected yet". */
+    var activeSlot: Int = -1
+        private set
+
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
     private val dragThreshold = 10f * density
+    private val hubRadius = 44f * density
 
-    /** Slot 0 = 1st reading (red), 1 = 2nd (blue), 2 = 3rd (green). */
     private val readings = arrayOfNulls<Float>(MAX_READINGS)
-    private var nextSlot = 0
 
     private var downRawX = 0f
     private var downRawY = 0f
-    private var lastX = 0f
-    private var lastY = 0f
     private var dragging = false
+    private var draggingFromHub = false
+    private var measuring = false
     private var pinching = false
-    private var suppressDrag = false
+    private var suppressTouch = false
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 pinching = true
-                suppressDrag = true
+                suppressTouch = true
+                measuring = false
                 endDrag()
-                removeCallbacks(longPressRunnable)
+                listener?.onDragStart(detector.focusX, detector.focusY)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
+                // Pinch zooms around the centre and follows the two fingers (pan) at the same time.
+                listener?.onDrag(detector.focusX, detector.focusY)
                 val target = (width * detector.scaleFactor).roundToInt()
                 listener?.onScaleRequested(target)
                 return true
@@ -118,15 +138,10 @@ class OverlayView(context: Context) : View(context) {
 
             override fun onScaleEnd(detector: ScaleGestureDetector) {
                 pinching = false
+                endDrag()
             }
         },
     )
-
-    private val longPressRunnable = Runnable {
-        if (!dragging && !pinching && !suppressDrag) {
-            measureAt(lastX, lastY)
-        }
-    }
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -153,15 +168,17 @@ class OverlayView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
     }
-    private val headingDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
+    }
+    private val capRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
     }
     private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
     private val sectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(170, 34, 211, 238)
         pathEffect = DashPathEffect(floatArrayOf(dp(9f), dp(7f)), 0f)
     }
     private val centrePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -171,12 +188,15 @@ class OverlayView(context: Context) : View(context) {
     init {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = true
-        contentDescription = "Juq 360 각도기 오버레이"
+        contentDescription = "360도 각도기 오버레이"
     }
 
     private fun dp(value: Float) = value * density
 
     private fun sp(value: Float) = value * scaledDensity
+
+    private fun alphaColor(color: Int, alpha: Int): Int =
+        Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -192,19 +212,76 @@ class OverlayView(context: Context) : View(context) {
         return values.toFloatArray()
     }
 
-    fun clearReadings() {
-        for (index in readings.indices) readings[index] = null
-        nextSlot = 0
+    fun slotValues(): Array<Float?> = readings.copyOf()
+
+    fun isSlotOn(slot: Int): Boolean = readings.getOrNull(slot) != null
+
+    /**
+     * Behaviour of the `1` · `2` · `3` chips:
+     * - slot off → switch it on at 0° and make it the active slot
+     * - slot on but the active slot is another one → just select it
+     * - slot on and already active → switch it off again
+     */
+    fun toggleSlot(slot: Int) {
+        if (slot < 0 || slot >= MAX_READINGS) return
+        val current = readings[slot]
+        when {
+            current == null -> {
+                readings[slot] = 0f
+                activeSlot = slot
+            }
+
+            activeSlot != slot -> activeSlot = slot
+
+            else -> {
+                readings[slot] = null
+                activeSlot = firstActiveSlot(excluding = slot)
+            }
+        }
         invalidate()
-        listener?.onReadingsChanged(activeReadings())
+        notifyReadings()
     }
 
-    private fun addReading(angle: Float) {
-        readings[nextSlot] = angle
-        nextSlot = (nextSlot + 1) % MAX_READINGS
+    fun clearReadings() {
+        for (index in readings.indices) readings[index] = null
+        activeSlot = -1
         invalidate()
-        listener?.onMeasured(angle)
-        listener?.onReadingsChanged(activeReadings())
+        notifyReadings()
+    }
+
+    /** Sets the angle of the active slot; falls back to the first empty slot, then to slot 1. */
+    fun setActiveAngle(angle: Float) {
+        setAngle(angle, notify = true)
+    }
+
+    /** Live updates while a finger drags get notify = false; the release sends the final value. */
+    private fun setAngle(angle: Float, notify: Boolean) {
+        val slot = resolveTargetSlot()
+        val normalized = ((angle % 360f) + 360f) % 360f
+        val changed = readings[slot] != normalized
+        readings[slot] = normalized
+        activeSlot = slot
+        if (changed) invalidate()
+        if (notify) notifyReadings()
+    }
+
+    private fun resolveTargetSlot(): Int {
+        if (activeSlot in 0 until MAX_READINGS) return activeSlot
+        for (index in readings.indices) {
+            if (readings[index] == null) return index
+        }
+        return 0
+    }
+
+    private fun firstActiveSlot(excluding: Int): Int {
+        for (index in readings.indices) {
+            if (index != excluding && readings[index] != null) return index
+        }
+        return -1
+    }
+
+    private fun notifyReadings() {
+        listener?.onReadingsChanged(readings.copyOf(), activeSlot)
     }
 
     // ---------------------------------------------------------------- drawing
@@ -217,9 +294,7 @@ class OverlayView(context: Context) : View(context) {
         if (radius <= dp(20f)) return
 
         drawRing(canvas, cx, cy, radius)
-        if (showSectors) {
-            drawSectors(canvas, cx, cy, radius)
-        }
+        drawSectors(canvas, cx, cy, radius)
         drawTicks(canvas, cx, cy, radius)
         drawCentre(canvas, cx, cy)
         drawSweep(canvas, cx, cy, radius)
@@ -228,17 +303,31 @@ class OverlayView(context: Context) : View(context) {
     }
 
     private fun drawRing(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        ringPaint.strokeWidth = dp(5f)
-        ringPaint.color = Color.argb(90, 13, 27, 42)
+        ringPaint.strokeWidth = dp(6f)
+        ringPaint.color = Color.argb(80, 13, 27, 42)
         canvas.drawCircle(cx, cy, radius, ringPaint)
-        ringPaint.strokeWidth = dp(1.6f)
-        ringPaint.color = Color.argb(215, 247, 250, 252)
+        ringPaint.strokeWidth = dp(2.2f)
+        ringPaint.color = alphaColor(accentColor, 225)
         canvas.drawCircle(cx, cy, radius, ringPaint)
     }
 
+    /** The 120° three-sector guide is always on in v3. */
     private fun drawSectors(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        sectorPaint.strokeWidth = dp(1.6f)
+        sectorPaint.strokeWidth = dp(3.2f)
+        sectorPaint.color = Color.argb(70, 13, 27, 42)
         val rect = RectF(cx - radius * 0.9f, cy - radius * 0.9f, cx + radius * 0.9f, cy + radius * 0.9f)
+        for (sector in 0 until 3) {
+            canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
+        }
+        for (angle in intArrayOf(0, 120, 240)) {
+            val radians = Math.toRadians(angle.toDouble())
+            val x = cx + radius * sin(radians).toFloat()
+            val y = cy - radius * cos(radians).toFloat()
+            canvas.drawLine(cx, cy, x, y, sectorPaint)
+        }
+
+        sectorPaint.strokeWidth = dp(1.6f)
+        sectorPaint.color = alphaColor(accentColor, 170)
         for (sector in 0 until 3) {
             canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
         }
@@ -270,8 +359,9 @@ class OverlayView(context: Context) : View(context) {
             val endX = cx + radius * sinValue
             val endY = cy - radius * cosValue
 
+            // Dark backing keeps the ticks readable on a bright map.
             tickPaint.strokeWidth = dp(if (isCardinal) 5f else 3.4f)
-            tickPaint.color = Color.argb(if (isCardinal || isMajor) 110 else 70, 13, 27, 42)
+            tickPaint.color = Color.argb(if (isCardinal || isMajor) 105 else 55, 13, 27, 42)
             canvas.drawLine(startX, startY, endX, endY, tickPaint)
 
             tickPaint.strokeWidth = when {
@@ -280,96 +370,124 @@ class OverlayView(context: Context) : View(context) {
                 isMedium -> dp(1.1f)
                 else -> dp(0.8f)
             }
-            tickPaint.color = when {
-                isCardinal -> Color.parseColor("#FFB84D")
-                isMajor -> Color.argb(240, 247, 250, 252)
-                isMedium -> Color.argb(200, 247, 250, 252)
-                else -> Color.argb(120, 247, 250, 252)
-            }
+            tickPaint.color = alphaColor(
+                accentColor,
+                when {
+                    isCardinal -> 250
+                    isMajor -> 215
+                    isMedium -> 170
+                    else -> 110
+                },
+            )
             canvas.drawLine(startX, startY, endX, endY, tickPaint)
 
             if (isMajor) {
                 val label = if (degree == 0) "N·0" else degree.toString()
-                textPaint.textSize = sp(if (isCardinal) 11f else 9.5f)
-                textPaint.color = if (degree == 0) {
-                    Color.parseColor("#FFB84D")
-                } else {
-                    Color.argb(235, 247, 250, 252)
-                }
+                textPaint.textSize = sp((if (isCardinal) 11f else 9.5f) * textScale)
                 val labelRadius = radius - dp(if (isCardinal) 30f else 26f)
                 val labelX = cx + labelRadius * sinValue
                 val labelY = cy - labelRadius * cosValue + textPaint.textSize / 3f
-                canvas.drawText(label, labelX, labelY, textPaint)
+                drawOutlinedText(
+                    canvas,
+                    label,
+                    labelX,
+                    labelY,
+                    alphaColor(accentColor, if (isCardinal) 255 else 235),
+                )
             }
         }
     }
 
     private fun drawCentre(canvas: Canvas, cx: Float, cy: Float) {
-        centrePaint.color = Color.argb(120, 13, 27, 42)
+        // The hub doubles as the window drag handle.
+        centrePaint.color = Color.argb(115, 13, 27, 42)
+        canvas.drawCircle(cx, cy, dp(19f), centrePaint)
+        centrePaint.color = alphaColor(accentColor, if (locked) 160 else 225)
+        canvas.drawCircle(cx, cy, dp(17f), centrePaint)
+        centrePaint.color = Color.argb(235, 13, 27, 42)
         canvas.drawCircle(cx, cy, dp(5.5f), centrePaint)
-        centrePaint.color = Color.parseColor("#F7FAFC")
-        canvas.drawCircle(cx, cy, dp(3.2f), centrePaint)
-        centrePaint.color = Color.parseColor("#00AABE")
-        canvas.drawCircle(cx, cy, dp(1.6f), centrePaint)
+        centrePaint.color = alphaColor(accentColor, 255)
+        canvas.drawCircle(cx, cy, dp(3f), centrePaint)
     }
 
     /** Only the newest reading gets the wide sweep arc so three readings stay readable. */
     private fun drawSweep(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
         val newestIndex = readings.indices.lastOrNull { readings[it] != null } ?: return
         val angle = readings[newestIndex] ?: return
-        val color = READING_COLORS[newestIndex]
         sweepPaint.strokeWidth = dp(2f)
-        sweepPaint.color = Color.argb(110, Color.red(color), Color.green(color), Color.blue(color))
-        val sweepRect = RectF(cx - radius * 0.35f, cy - radius * 0.35f, cx + radius * 0.35f, cy + radius * 0.35f)
+        sweepPaint.color = alphaColor(accentColor, 100)
+        val sweepRect = RectF(
+            cx - radius * 0.35f,
+            cy - radius * 0.35f,
+            cx + radius * 0.35f,
+            cy + radius * 0.35f,
+        )
         canvas.drawArc(sweepRect, -90f, angle, false, sweepPaint)
     }
 
     private fun drawHeadings(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
         readings.forEachIndexed { index, value ->
             val angle = value ?: return@forEachIndexed
-            val color = READING_COLORS[index]
+            val isActive = index == activeSlot
             val radians = Math.toRadians(angle.toDouble())
             val sinValue = sin(radians).toFloat()
             val cosValue = cos(radians).toFloat()
             val endX = cx + radius * 0.94f * sinValue
             val endY = cy - radius * 0.94f * cosValue
 
-            headingPaint.strokeWidth = dp(7f)
-            headingPaint.color = Color.argb(85, 13, 27, 42)
+            headingPaint.strokeWidth = dp(if (isActive) 9f else 7f)
+            headingPaint.color = Color.argb(if (isActive) 110 else 80, 13, 27, 42)
             canvas.drawLine(cx, cy, endX, endY, headingPaint)
 
-            headingPaint.strokeWidth = dp(3f)
-            headingPaint.color = color
+            headingPaint.strokeWidth = dp(if (isActive) 4.6f else 2.8f)
+            headingPaint.color = alphaColor(accentColor, if (isActive) 255 else 195)
             canvas.drawLine(cx, cy, endX, endY, headingPaint)
 
-            headingDotPaint.color = color
-            canvas.drawCircle(endX, endY, dp(5.5f), headingDotPaint)
-            headingDotPaint.color = Color.parseColor("#F7FAFC")
-            canvas.drawCircle(endX, endY, dp(2.2f), headingDotPaint)
+            val capRadius = dp(if (isActive) 10.5f else 9f)
+            capPaint.color = alphaColor(accentColor, if (isActive) 255 else 220)
+            canvas.drawCircle(endX, endY, capRadius, capPaint)
+            capRingPaint.strokeWidth = dp(1.8f)
+            capRingPaint.color = Color.argb(150, 13, 27, 42)
+            canvas.drawCircle(endX, endY, capRadius, capRingPaint)
 
-            val labelX = cx + radius * 0.72f * sinValue
-            val labelY = cy - radius * 0.72f * cosValue
+            val previousAlign = textPaint.textAlign
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = sp(11f)
-            textPaint.color = color
-            canvas.drawText("${index + 1}", labelX, labelY + textPaint.textSize / 3f, textPaint)
-            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = sp((if (isActive) 10.5f else 9.5f) * textScale)
+            textPaint.color = INK
+            canvas.drawText(
+                "${index + 1}",
+                endX,
+                endY + textPaint.textSize / 3f,
+                textPaint,
+            )
+            textPaint.textAlign = previousAlign
+
+            if (isActive) {
+                capRingPaint.strokeWidth = dp(1.4f)
+                capRingPaint.color = alphaColor(accentColor, 235)
+                canvas.drawCircle(endX, endY, capRadius + dp(3.4f), capRingPaint)
+            }
         }
     }
 
     private fun drawBadge(canvas: Canvas, cx: Float) {
         val active = activeReadings()
-        badgeTextPaint.textSize = sp(if (active.size >= 3) 11.5f else 12.5f)
-        val lineHeight = badgeTextPaint.textSize * 1.42f
-        val dotRadius = badgeTextPaint.textSize * 0.22f
+        val maxTextWidth = width.toFloat() - dp(58f)
 
         if (active.isEmpty()) {
-            val label = "터치해 각도 측정"
+            val label = "터치: 각도 · 허브/두손가락: 이동"
             badgeTextPaint.textAlign = Paint.Align.CENTER
-            badgeTextPaint.color = Color.argb(235, 247, 250, 252)
-            val textWidth = badgeTextPaint.measureText(label)
+            badgeTextPaint.textSize = sp(11.5f * textScale)
+            badgeTextPaint.color = alphaColor(PAPER, 240)
+            var textWidth = badgeTextPaint.measureText(label)
+            var guard = 0
+            while (textWidth > maxTextWidth && badgeTextPaint.textSize > sp(7.5f) && guard < 20) {
+                badgeTextPaint.textSize -= sp(0.4f)
+                textWidth = badgeTextPaint.measureText(label)
+                guard += 1
+            }
             val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dp(24f))
-            val badgeHeight = dp(26f)
+            val badgeHeight = sp(11.5f * textScale) + dp(16f)
             val top = dp(2f)
             val rect = RectF(cx - badgeWidth / 2f, top, cx + badgeWidth / 2f, top + badgeHeight)
             badgePaint.color = when {
@@ -387,8 +505,20 @@ class OverlayView(context: Context) : View(context) {
             if (value != null) labels.add(formatLabel(index, value))
         }
 
+        badgeTextPaint.textAlign = Paint.Align.LEFT
+        badgeTextPaint.textSize = sp((if (labels.size >= 3) 11.5f else 12.5f) * textScale)
         var textWidth = 0f
         labels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
+        var guard = 0
+        while (textWidth > maxTextWidth && badgeTextPaint.textSize > sp(7.5f) && guard < 24) {
+            badgeTextPaint.textSize -= sp(0.4f)
+            textWidth = 0f
+            labels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
+            guard += 1
+        }
+
+        val lineHeight = badgeTextPaint.textSize * 1.42f
+        val dotRadius = badgeTextPaint.textSize * 0.22f
         val padding = dp(9f)
         val dotSpace = dotRadius * 2f + dp(5f)
         val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dotSpace + padding * 2f)
@@ -399,53 +529,80 @@ class OverlayView(context: Context) : View(context) {
         badgePaint.color = Color.argb(232, 13, 27, 42)
         canvas.drawRoundRect(rect, dp(11f), dp(11f), badgePaint)
 
-        var slot = 0
+        var row = 0
         readings.forEachIndexed { index, value ->
             if (value == null) return@forEachIndexed
-            val centerY = top + dp(4f) + lineHeight * slot + lineHeight / 2f
-            badgeDotPaint.color = READING_COLORS[index]
+            val centerY = top + dp(4f) + lineHeight * row + lineHeight / 2f
+            val isActive = index == activeSlot
+            if (isActive) {
+                badgePaint.color = alphaColor(accentColor, 46)
+                val highlight = RectF(
+                    rect.left + dp(3f),
+                    centerY - lineHeight / 2f,
+                    rect.right - dp(3f),
+                    centerY + lineHeight / 2f,
+                )
+                canvas.drawRoundRect(highlight, dp(7f), dp(7f), badgePaint)
+            }
+            badgeDotPaint.color = alphaColor(accentColor, if (isActive) 255 else 190)
             canvas.drawCircle(rect.left + padding + dotRadius, centerY, dotRadius, badgeDotPaint)
-            badgeTextPaint.color = Color.parseColor("#F7FAFC")
+            badgeTextPaint.color = if (isActive) alphaColor(PAPER, 255) else alphaColor(PAPER, 205)
             canvas.drawText(
-                labels[slot],
+                labels[row],
                 rect.left + padding + dotSpace,
                 centerY + badgeTextPaint.textSize / 2.9f,
                 badgeTextPaint,
             )
-            slot += 1
+            row += 1
         }
 
         if (locked) {
             textPaint.textAlign = Paint.Align.CENTER
-            textPaint.textSize = sp(8.5f)
+            textPaint.textSize = sp(8.5f * textScale)
             textPaint.color = Color.argb(235, 255, 184, 77)
             canvas.drawText("잠금", cx, rect.bottom + sp(10f), textPaint)
         }
     }
 
+    /** Draws text with a thin dark outline so a light accent stays readable on a light map. */
+    private fun drawOutlinedText(canvas: Canvas, text: String, x: Float, y: Float, color: Int) {
+        val previousColor = textPaint.color
+        textPaint.color = Color.argb(120, 13, 27, 42)
+        val offset = dp(1.1f)
+        canvas.drawText(text, x - offset, y, textPaint)
+        canvas.drawText(text, x + offset, y, textPaint)
+        canvas.drawText(text, x, y - offset, textPaint)
+        canvas.drawText(text, x, y + offset, textPaint)
+        textPaint.color = color
+        canvas.drawText(text, x, y, textPaint)
+        textPaint.color = previousColor
+    }
+
     // ---------------------------------------------------------------- touch
 
-    private fun measureAt(x: Float, y: Float) {
-        val cx = width / 2f
-        val cy = height / 2f
-        val radians = atan2(x - cx, cy - y)
+    private fun angleAt(x: Float, y: Float): Float {
+        val radians = atan2(x - width / 2f, height / 2f - y)
         var degrees = Math.toDegrees(radians.toDouble()).toFloat()
         degrees = ((degrees % 360f) + 360f) % 360f
-        addReading(degrees)
+        return degrees
     }
+
+    private fun isOnHub(x: Float, y: Float): Boolean =
+        hypot(x - width / 2f, y - height / 2f) <= hubRadius
 
     private fun endDrag() {
         if (dragging) {
             dragging = false
             listener?.onDragEnd()
         }
+        draggingFromHub = false
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         if (pinching || event.pointerCount > 1) {
-            suppressDrag = true
-            removeCallbacks(longPressRunnable)
+            suppressTouch = true
+            measuring = false
             endDrag()
             return true
         }
@@ -453,53 +610,55 @@ class OverlayView(context: Context) : View(context) {
             MotionEvent.ACTION_DOWN -> {
                 downRawX = event.rawX
                 downRawY = event.rawY
-                lastX = event.x
-                lastY = event.y
                 dragging = false
-                suppressDrag = false
+                suppressTouch = false
                 isPressed = true
-                removeCallbacks(longPressRunnable)
-                postDelayed(longPressRunnable, 420L)
+
+                if (isOnHub(event.x, event.y)) {
+                    measuring = false
+                    draggingFromHub = true
+                } else {
+                    draggingFromHub = false
+                    measuring = true
+                    setActiveAngle(angleAt(event.x, event.y))
+                }
                 return true
             }
 
             MotionEvent.ACTION_MOVE -> {
-                if (suppressDrag) return true
-                if (!dragging) {
-                    // Absolute screen distance: the window never moves before the threshold, so the
-                    // measurement never fights the drag and small finger tremors are ignored.
-                    val travel = hypot(event.rawX - downRawX, event.rawY - downRawY)
-                    if (travel > dragThreshold) {
-                        dragging = true
-                        removeCallbacks(longPressRunnable)
-                        listener?.onDragStart(downRawX, downRawY)
-                    } else {
-                        lastX = event.x
-                        lastY = event.y
+                if (suppressTouch) return true
+                if (draggingFromHub) {
+                    if (!dragging) {
+                        val travel = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                        if (travel > dragThreshold) {
+                            dragging = true
+                            listener?.onDragStart(downRawX, downRawY)
+                        }
                     }
-                }
-                if (dragging) {
-                    listener?.onDrag(event.rawX, event.rawY)
+                    if (dragging) listener?.onDrag(event.rawX, event.rawY)
+                } else if (measuring) {
+                    setAngle(angleAt(event.x, event.y), notify = false)
                 }
                 return true
             }
 
             MotionEvent.ACTION_UP -> {
-                removeCallbacks(longPressRunnable)
                 isPressed = false
                 val wasDragging = dragging
                 endDrag()
-                if (!wasDragging && !pinching && !suppressDrag) {
-                    measureAt(event.x, event.y)
+                if (!wasDragging && !pinching && !suppressTouch && measuring) {
+                    setActiveAngle(angleAt(event.x, event.y))
                 }
-                suppressDrag = false
+                measuring = false
+                suppressTouch = false
                 performClick()
                 return true
             }
 
             MotionEvent.ACTION_CANCEL -> {
-                removeCallbacks(longPressRunnable)
                 isPressed = false
+                measuring = false
+                suppressTouch = false
                 endDrag()
                 return true
             }
@@ -513,7 +672,7 @@ class OverlayView(context: Context) : View(context) {
     }
 
     override fun onDetachedFromWindow() {
-        removeCallbacks(longPressRunnable)
+        listener = null
         super.onDetachedFromWindow()
     }
 }

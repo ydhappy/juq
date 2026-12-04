@@ -14,6 +14,7 @@ const {
   withAppBuildGradle,
   withDangerousMod,
   withGradleProperties,
+  withMainActivity,
   withMainApplication,
 } = configPlugins;
 
@@ -25,7 +26,84 @@ const PERMISSIONS = [
 ];
 
 const KOTLIN_DIR = path.join(__dirname, "android-overlay", "kotlin");
-const KOTLIN_FILES = ["OverlayView.kt", "OverlayService.kt", "OverlayModule.kt", "OverlayPackage.kt"];
+const KOTLIN_FILES = [
+  "OverlayPrefs.kt",
+  "OverlayView.kt",
+  "OverlayService.kt",
+  "OverlayModule.kt",
+  "OverlayPackage.kt",
+];
+
+// Marker written into the generated MainActivity so a second prebuild does not inject twice.
+const MAIN_ACTIVITY_MARKER = "juq: overlay launch";
+
+/**
+ * Code appended to MainActivity: the app opens straight on the overlay.
+ *
+ * - ⚙️ in the overlay bar asks for the settings screen; the request travels through the module's
+ *   static flag because the activity instance usually already exists (no intent extra needed).
+ * - Permission granted → start the foreground service and move the task to the back so no app UI
+ *   is left on screen.
+ * - Permission missing → open the Android "다른 앱 위에 표시" screen once per process and keep the
+ *   app screen visible as the fallback where the permission button lives.
+ */
+const MAIN_ACTIVITY_SNIPPET = `
+  // ${MAIN_ACTIVITY_MARKER} — the app shows the overlay instead of its own screen.
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    setIntent(intent)
+    resolveOverlayLaunch(forceOverlay = true)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    resolveOverlayLaunch(forceOverlay = false)
+  }
+
+  private fun resolveOverlayLaunch(forceOverlay: Boolean) {
+    if (OverlayModule.consumeSettingsRequest()) {
+      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+      return
+    }
+    if (!forceOverlay && OverlayModule.settingsScreenActive) return
+    OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+    if (!Settings.canDrawOverlays(this)) {
+      requestOverlayPermissionOnce()
+      return
+    }
+    startProtractorOverlay()
+    moveTaskToBack(true)
+  }
+
+  private fun requestOverlayPermissionOnce() {
+    if (overlayPermissionRequested) return
+    overlayPermissionRequested = true
+    try {
+      startActivity(
+        Intent(
+          Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+          Uri.parse("package:" + packageName),
+        ),
+      )
+    } catch (_: Exception) {
+    }
+  }
+
+  private fun startProtractorOverlay() {
+    try {
+      val serviceIntent = Intent(this, OverlayService::class.java)
+        .setAction(OverlayService.ACTION_START)
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        startForegroundService(serviceIntent)
+      } else {
+        startService(serviceIntent)
+      }
+    } catch (_: Exception) {
+    }
+  }
+
+  private var overlayPermissionRequested: Boolean = false
+`;
 
 // Release signing identity. The GitHub Actions workflow creates its own throwaway keystore
 // (.github/workflows/android-apk.yml) and passes it through JUQ_KEYSTORE_PATH, which always wins
@@ -67,6 +145,19 @@ function withOverlayManifest(config) {
     if (!application) {
       throw new Error("with-android-overlay: AndroidManifest.xml has no <application> element.");
     }
+
+    // Keep one MainActivity instance: re-launching the app reuses it and resumes on the overlay.
+    application.activity = application.activity || [];
+    const pkg = androidPackage(cfg);
+    const mainActivity = application.activity.find((activity) => {
+      const name = activity.$ && activity.$["android:name"];
+      return name === ".MainActivity" || name === `${pkg}.MainActivity`;
+    });
+    if (!mainActivity) {
+      throw new Error("with-android-overlay: AndroidManifest.xml has no MainActivity entry.");
+    }
+    mainActivity.$["android:launchMode"] = "singleTask";
+
     application.service = application.service || [];
     const serviceName = `${androidPackage(cfg)}.overlay.OverlayService`;
     const alreadyDeclared = application.service.some(
@@ -160,6 +251,55 @@ function withOverlayApplicationRegistration(config) {
         "with-android-overlay: could not find where MainApplication registers React packages.",
       );
     }
+
+    cfg.modResults.contents = contents;
+    return cfg;
+  });
+}
+
+/**
+ * Injects the "open on the overlay, settings only from ⚙️" launch behaviour into the generated
+ * MainActivity. Only onResume() is overridden, so nothing depends on the exact onCreate body that
+ * the Expo template generates.
+ */
+function withOverlayMainActivity(config) {
+  return withMainActivity(config, (cfg) => {
+    if (cfg.modResults.language !== "kt") {
+      throw new Error(
+        "with-android-overlay: MainActivity is not Kotlin; set android.kotlinVersion / use the Kotlin template.",
+      );
+    }
+    const pkg = androidPackage(cfg);
+    let contents = cfg.modResults.contents;
+    if (contents.includes(MAIN_ACTIVITY_MARKER)) {
+      return cfg;
+    }
+
+    const requiredImports = [
+      "import android.content.Intent",
+      "import android.net.Uri",
+      "import android.provider.Settings",
+      `import ${pkg}.overlay.OverlayModule`,
+      `import ${pkg}.overlay.OverlayService`,
+    ].filter((line) => !contents.includes(line));
+
+    if (requiredImports.length > 0) {
+      if (!/^package\s+[^\n]+$/m.test(contents)) {
+        throw new Error(
+          "with-android-overlay: could not find the package declaration in MainActivity.kt.",
+        );
+      }
+      contents = contents.replace(
+        /^(package\s+[^\n]+)$/m,
+        (line) => `${line}\n\n${requiredImports.join("\n")}`,
+      );
+    }
+
+    const closingBrace = contents.lastIndexOf("}");
+    if (closingBrace < 0) {
+      throw new Error("with-android-overlay: MainActivity.kt has no closing brace.");
+    }
+    contents = contents.slice(0, closingBrace) + MAIN_ACTIVITY_SNIPPET + contents.slice(closingBrace);
 
     cfg.modResults.contents = contents;
     return cfg;
@@ -304,6 +444,7 @@ module.exports = function withAndroidOverlay(config) {
   config = withOverlayManifest(config);
   config = withOverlaySources(config);
   config = withOverlayApplicationRegistration(config);
+  config = withOverlayMainActivity(config);
   config = withOverlayReleaseSigning(config);
   config = withOverlayLocalKeystore(config);
   config = withOverlayGradleProperties(config);

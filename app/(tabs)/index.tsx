@@ -1,5 +1,6 @@
 import * as MediaLibrary from "expo-media-library";
 import * as IntentLauncher from "expo-intent-launcher";
+import { useRouter } from "expo-router";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Alert, AppState, BackHandler, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
@@ -40,6 +41,7 @@ function touchDistance(touches: readonly { pageX: number; pageY: number }[]) {
 }
 
 export default function HomeScreen() {
+  const router = useRouter();
   const { width, height } = useWindowDimensions();
   const workspaceSize = Math.max(290, Math.min(width - 24, height - 300, 560));
   const [scale, setScale] = useState(0.92);
@@ -67,7 +69,6 @@ export default function HomeScreen() {
   const didPinch = useRef(false);
   const pinchStartDistance = useRef(0);
   const nextReadingSlot = useRef(0);
-  const autoPermissionRequested = useRef(false);
   const autoForegroundBusy = useRef(false);
   const workspaceRef = useRef<View>(null);
   const protractorSize = workspaceSize * scale;
@@ -133,9 +134,9 @@ export default function HomeScreen() {
   }, [refreshSystemOverlay]);
 
   /**
-   * Runs on launch and every time the app comes back to the foreground:
-   * - permission granted and overlay not running yet → start it right away
-   * - permission missing → open the Android "다른 앱 위에 표시" screen once, then keep an in-app button
+   * Runs on launch and every time the app comes back to the foreground: if the overlay permission is
+   * granted and the service is not running yet, start it. The native MainActivity owns the launch
+   * flow (auto permission screen, hiding the app screen), so this only keeps state in sync.
    */
   const syncOverlayOnForeground = useCallback(async () => {
     if (!isNativeOverlaySupported || autoForegroundBusy.current) return;
@@ -152,12 +153,6 @@ export default function HomeScreen() {
           });
           setSystemOverlay(await getOverlayState());
         }
-        return;
-      }
-      if (!autoPermissionRequested.current) {
-        autoPermissionRequested.current = true;
-        const opened = await requestOverlayPermission();
-        setOverlayPermissionFlowOpened(opened);
       }
     } finally {
       autoForegroundBusy.current = false;
@@ -184,7 +179,7 @@ export default function HomeScreen() {
       } else {
         const started = await startSystemOverlay();
         if (!started) {
-          Alert.alert("오버레이를 켤 수 없습니다", "Android 설정에서 Juq 360의 ‘다른 앱 위에 표시’ 권한을 허용한 뒤 다시 시도해 주세요.");
+          Alert.alert("오버레이를 켤 수 없습니다", "Android 설정에서 360도의 ‘다른 앱 위에 표시’ 권한을 허용한 뒤 다시 시도해 주세요.");
         }
         await new Promise<void>((resolve) => {
           setTimeout(() => resolve(), 350);
@@ -396,7 +391,7 @@ export default function HomeScreen() {
       });
       setOverlayPermissionFlowOpened(true);
     } catch {
-      Alert.alert("설정 화면을 열 수 없음", "Android 설정에서 Juq 360의 ‘다른 앱 위에 표시’를 직접 허용해 주세요.");
+      Alert.alert("설정 화면을 열 수 없음", "Android 설정에서 360도의 ‘다른 앱 위에 표시’를 직접 허용해 주세요.");
     }
   };
 
@@ -422,7 +417,14 @@ export default function HomeScreen() {
       <StatusBar style="light" />
       <View style={styles.screen}>
         <View style={styles.header}>
-          <Text style={styles.brand}>Juq 360</Text>
+          <Pressable
+            onPress={() => router.push("/settings")}
+            hitSlop={10}
+            style={({ pressed }) => [styles.settingsButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.settingsButtonText}>⚙️</Text>
+          </Pressable>
+          <Text style={styles.brand}>360도</Text>
           <Text style={styles.measureLabel}>측정 각도</Text>
           <Text style={styles.measureValue}>{latestAngle === null ? "—°" : `${latestAngle.toFixed(1)}°`}</Text>
           {activeReadingCount > 0 ? (
@@ -552,6 +554,8 @@ export default function HomeScreen() {
 const styles = StyleSheet.create({
   screen: { flex: 1, alignItems: "center", justifyContent: "space-between", backgroundColor: INK, paddingHorizontal: 12, paddingVertical: 8 },
   header: { width: "100%", alignItems: "center", paddingTop: 2 },
+  settingsButton: { position: "absolute", right: 2, top: -2, width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", backgroundColor: "rgba(247,250,252,0.08)", alignItems: "center", justifyContent: "center" },
+  settingsButtonText: { fontSize: 14 },
   brand: { color: "rgba(247,250,252,0.66)", fontSize: 13, fontWeight: "800", letterSpacing: 1.1 },
   measureLabel: { color: "rgba(247,250,252,0.68)", fontSize: 12, fontWeight: "700", marginTop: 7, letterSpacing: 0.6 },
   measureValue: { color: PAPER, fontSize: 46, lineHeight: 53, fontWeight: "800", letterSpacing: -1.6 },

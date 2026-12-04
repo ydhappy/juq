@@ -1,8 +1,8 @@
 import "@/global.css";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { Stack } from "expo-router";
+import { Stack, router, usePathname, useRootNavigationState } from "expo-router";
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { GestureHandlerRootView } from "react-native-gesture-handler";
 import "react-native-reanimated";
 import { Platform } from "react-native";
@@ -18,6 +18,7 @@ import type { EdgeInsets, Metrics, Rect } from "react-native-safe-area-context";
 
 import { trpc, createTRPCClient } from "@/lib/trpc";
 import { initManusRuntime, subscribeSafeAreaInsets } from "@/lib/_core/manus-runtime";
+import { consumeLaunchMode, isNativeOverlaySupported, subscribeLaunchMode } from "@/lib/native-overlay";
 
 const DEFAULT_WEB_INSETS: EdgeInsets = { top: 0, right: 0, bottom: 0, left: 0 };
 const DEFAULT_WEB_FRAME: Rect = { x: 0, y: 0, width: 0, height: 0 };
@@ -37,6 +38,40 @@ export default function RootLayout() {
   useEffect(() => {
     initManusRuntime();
   }, []);
+
+  // The native MainActivity opens the overlay by default; the settings screen is the only app UI
+  // and is reached from the overlay's ⚙️ chip (or a cold start that came from it).
+  const pathname = usePathname();
+  const navigationState = useRootNavigationState();
+  const [settingsRequested, setSettingsRequested] = useState(false);
+  const pathnameRef = useRef(pathname);
+  useEffect(() => {
+    pathnameRef.current = pathname;
+  }, [pathname]);
+
+  useEffect(() => {
+    if (!isNativeOverlaySupported) return;
+    let mounted = true;
+    void consumeLaunchMode().then((mode) => {
+      if (mounted && mode === "settings") setSettingsRequested(true);
+    });
+    const subscription = subscribeLaunchMode((mode) => {
+      if (mounted && mode === "settings") setSettingsRequested(true);
+    });
+    return () => {
+      mounted = false;
+      subscription?.remove();
+    };
+  }, []);
+
+  // Navigate only once the root navigator exists, and never stack a second settings screen.
+  useEffect(() => {
+    if (!settingsRequested || !navigationState?.key) return;
+    setSettingsRequested(false);
+    if (pathnameRef.current !== "/settings") {
+      router.push("/settings");
+    }
+  }, [settingsRequested, navigationState?.key]);
 
   const handleSafeAreaUpdate = useCallback((metrics: Metrics) => {
     setInsets(metrics.insets);
@@ -88,6 +123,7 @@ export default function RootLayout() {
           <Stack screenOptions={{ headerShown: false }}>
             <Stack.Screen name="(tabs)" />
             <Stack.Screen name="oauth/callback" />
+            <Stack.Screen name="settings" />
           </Stack>
           <StatusBar style="auto" />
         </QueryClientProvider>

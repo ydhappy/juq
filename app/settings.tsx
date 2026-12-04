@@ -1,0 +1,333 @@
+import { useRouter } from "expo-router";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
+import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
+
+import { ScreenContainer } from "@/components/screen-container";
+import {
+  DEFAULT_OVERLAY_SETTINGS,
+  MAX_TEXT_SCALE,
+  MIN_TEXT_SCALE,
+  getOverlaySettings,
+  moveTaskToBack,
+  setOverlaySettings,
+  type OverlaySettings,
+} from "@/lib/native-overlay";
+
+const INK = "#0D1B2A";
+const PAPER = "#F7FAFC";
+const HEX_PATTERN = /^#?[0-9a-fA-F]{6}$/;
+
+/** High-contrast colours that stay readable over a map; any #RRGGBB works through the hex field. */
+const PALETTE: { name: string; value: string }[] = [
+  { name: "흰색", value: "#F7FAFC" },
+  { name: "검정", value: "#111827" },
+  { name: "네이비", value: "#1E3A8A" },
+  { name: "빨강", value: "#EF4444" },
+  { name: "주황", value: "#F97316" },
+  { name: "노랑", value: "#FACC15" },
+  { name: "초록", value: "#22C55E" },
+  { name: "시안", value: "#00D6E6" },
+  { name: "파랑", value: "#2E7CF6" },
+  { name: "보라", value: "#A855F7" },
+];
+
+const TEXT_SCALE_STEPS = [0.75, 1, 1.25, 1.6];
+const TEXT_SCALE_STEP = 0.05;
+
+function normalizeHex(value: string) {
+  const trimmed = value.trim();
+  return trimmed.startsWith("#") ? trimmed.toUpperCase() : `#${trimmed.toUpperCase()}`;
+}
+
+function clampTextScale(value: number) {
+  return Math.round(Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, value)) * 100) / 100;
+}
+
+function pointAt(cx: number, cy: number, radius: number, angle: number) {
+  const radians = (angle * Math.PI) / 180;
+  return { x: cx + radius * Math.sin(radians), y: cy - radius * Math.cos(radians) };
+}
+
+/** Small live preview of what the native overlay draws with the chosen colour and text scale. */
+function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
+  const size = 168;
+  const center = size / 2;
+  const radius = center - 6;
+  const ticks = useMemo(() => Array.from({ length: 36 }, (_, index) => index * 10), []);
+  const readings = useMemo(() => [38, 212], []);
+
+  return (
+    <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
+      <Circle cx={center} cy={center} r={radius} fill="transparent" stroke={accentColor} strokeWidth={2} strokeOpacity={0.9} />
+      <Circle cx={center} cy={center} r={radius * 0.9} fill="transparent" stroke={accentColor} strokeWidth={1} strokeOpacity={0.55} strokeDasharray="4 3" />
+      {[0, 120, 240].map((angle) => {
+        const end = pointAt(center, center, radius * 0.9, angle);
+        return <Line key={`sector-${angle}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={accentColor} strokeWidth={1} strokeOpacity={0.55} strokeDasharray="4 3" />;
+      })}
+      {ticks.map((angle) => {
+        const isMajor = angle % 30 === 0;
+        const outer = pointAt(center, center, radius, angle);
+        const inner = pointAt(center, center, radius - (isMajor ? 12 : 6), angle);
+        return <Line key={`tick-${angle}`} x1={outer.x} y1={outer.y} x2={inner.x} y2={inner.y} stroke={accentColor} strokeWidth={isMajor ? 1.6 : 0.8} strokeOpacity={isMajor ? 0.95 : 0.6} />;
+      })}
+      {[0, 90, 180, 270].map((angle) => {
+        const label = angle === 0 ? "N·0" : `${angle}`;
+        const spot = pointAt(center, center, radius - 22, angle);
+        return (
+          <SvgText key={`label-${angle}`} x={spot.x} y={spot.y + 3} fill={accentColor} fontSize={9 * textScale} fontWeight="700" textAnchor="middle">
+            {label}
+          </SvgText>
+        );
+      })}
+      {readings.map((angle, index) => {
+        const end = pointAt(center, center, radius * 0.94, angle);
+        return (
+          <Line key={`reading-${angle}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={accentColor} strokeWidth={index === 0 ? 3 : 2} strokeOpacity={index === 0 ? 1 : 0.75} strokeLinecap="round" />
+        );
+      })}
+      {readings.map((angle, index) => {
+        const end = pointAt(center, center, radius * 0.94, angle);
+        return (
+          <Circle key={`cap-${angle}`} cx={end.x} cy={end.y} r={8} fill={accentColor} stroke={INK} strokeWidth={1} />
+        );
+      })}
+      {readings.map((angle, index) => {
+        const end = pointAt(center, center, radius * 0.94, angle);
+        return (
+          <SvgText key={`cap-num-${angle}`} x={end.x} y={end.y + 3} fill={INK} fontSize={8.5 * textScale} fontWeight="800" textAnchor="middle">
+            {index + 1}
+          </SvgText>
+        );
+      })}
+      <Circle cx={center} cy={center} r={5} fill={accentColor} stroke={INK} strokeWidth={1} />
+    </Svg>
+  );
+}
+
+export default function SettingsScreen() {
+  const router = useRouter();
+  const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_OVERLAY_SETTINGS);
+  const [hexInput, setHexInput] = useState(DEFAULT_OVERLAY_SETTINGS.accentColor);
+  const [hexError, setHexError] = useState<string | null>(null);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    let mounted = true;
+    void getOverlaySettings().then((stored) => {
+      if (!mounted) return;
+      setSettings(stored);
+      setHexInput(stored.accentColor);
+      setLoaded(true);
+    });
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
+  const apply = useCallback(async (next: OverlaySettings) => {
+    setSettings(next);
+    setHexInput(next.accentColor);
+    setHexError(null);
+    await setOverlaySettings(next);
+  }, []);
+
+  const pickColor = (value: string) => {
+    void apply({ ...settings, accentColor: value });
+  };
+
+  const submitHex = () => {
+    const candidate = hexInput.trim();
+    if (!HEX_PATTERN.test(candidate)) {
+      setHexError("#RRGGBB 형식으로 입력해 주세요. 예: #FACC15");
+      return;
+    }
+    void apply({ ...settings, accentColor: normalizeHex(candidate) });
+  };
+
+  const changeTextScale = (value: number) => {
+    void apply({ ...settings, textScale: clampTextScale(value) });
+  };
+
+  const leave = useCallback(async () => {
+    const moved = await moveTaskToBack();
+    if (!moved) {
+      router.replace("/");
+    }
+  }, [router]);
+
+  // Android 뒤로가기는 설정 화면을 닫고 오버레이만 남긴다(프리뷰 화면으로 가지 않게).
+  useEffect(() => {
+    if (Platform.OS !== "android") return;
+    const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
+      void leave();
+      return true;
+    });
+    return () => subscription.remove();
+  }, [leave]);
+
+  const textScaleLabel = `×${settings.textScale.toFixed(2)}`;
+
+  return (
+    <ScreenContainer edges={["top", "bottom", "left", "right"]} containerClassName="bg-background" safeAreaClassName="bg-background">
+      <View style={styles.screen}>
+        <View style={styles.header}>
+          <View style={styles.headerRow}>
+            <View>
+              <Text style={styles.title}>360도 설정</Text>
+              <Text style={styles.subtitle}>각도기 오버레이 표시 방식</Text>
+            </View>
+            <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.closeButton, pressed && styles.pressed]}>
+              <Text style={styles.closeButtonText}>✕</Text>
+            </Pressable>
+          </View>
+        </View>
+
+        <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
+          <View style={styles.previewCard}>
+            <OverlayPreview accentColor={settings.accentColor} textScale={settings.textScale} />
+            <View style={styles.previewMeta}>
+              <Text style={styles.previewValue}>{settings.accentColor}</Text>
+              <Text style={styles.previewLabel}>120° 가이드 · 눈금 · 숫자 · 각도선 통일</Text>
+              <Text style={styles.previewLabel}>글자 크기 {textScaleLabel}</Text>
+            </View>
+          </View>
+
+          <Text style={styles.sectionTitle}>숫자 · 원 · 눈금 · 선 색상</Text>
+          <View style={styles.swatchGrid}>
+            {PALETTE.map((entry) => {
+              const selected = entry.value.toUpperCase() === settings.accentColor.toUpperCase();
+              return (
+                <Pressable
+                  key={entry.value}
+                  onPress={() => pickColor(entry.value)}
+                  style={({ pressed }) => [styles.swatchCell, selected && styles.swatchCellSelected, pressed && styles.pressed]}
+                >
+                  <View style={[styles.swatch, { backgroundColor: entry.value }, selected && styles.swatchSelected]} />
+                  <Text style={[styles.swatchName, selected && styles.swatchNameSelected]}>{entry.name}</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <View style={styles.hexRow}>
+            <TextInput
+              value={hexInput}
+              onChangeText={(value) => {
+                setHexInput(value);
+                setHexError(null);
+              }}
+              onSubmitEditing={submitHex}
+              placeholder="#RRGGBB"
+              placeholderTextColor="#7A8A99"
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={7}
+              style={styles.hexInput}
+            />
+            <Pressable onPress={submitHex} style={({ pressed }) => [styles.hexButton, pressed && styles.pressed]}>
+              <Text style={styles.hexButtonText}>적용</Text>
+            </Pressable>
+          </View>
+          {hexError ? <Text style={styles.hexError}>{hexError}</Text> : null}
+
+          <Text style={styles.sectionTitle}>글자 크기</Text>
+          <View style={styles.scaleRow}>
+            <Pressable
+              onPress={() => changeTextScale(settings.textScale - TEXT_SCALE_STEP)}
+              disabled={settings.textScale <= MIN_TEXT_SCALE}
+              style={({ pressed }) => [styles.stepButton, settings.textScale <= MIN_TEXT_SCALE && styles.disabled, pressed && styles.pressed]}
+            >
+              <Text style={styles.stepButtonText}>−</Text>
+            </Pressable>
+            <View style={styles.scaleValueBox}>
+              <Text style={styles.scaleValue}>{textScaleLabel}</Text>
+              <Text style={styles.scaleHint}>0.75x – 1.60x</Text>
+            </View>
+            <Pressable
+              onPress={() => changeTextScale(settings.textScale + TEXT_SCALE_STEP)}
+              disabled={settings.textScale >= MAX_TEXT_SCALE}
+              style={({ pressed }) => [styles.stepButton, settings.textScale >= MAX_TEXT_SCALE && styles.disabled, pressed && styles.pressed]}
+            >
+              <Text style={styles.stepButtonText}>+</Text>
+            </Pressable>
+          </View>
+          <View style={styles.presetRow}>
+            {TEXT_SCALE_STEPS.map((step) => {
+              const selected = Math.abs(settings.textScale - step) < 0.005;
+              return (
+                <Pressable
+                  key={step}
+                  onPress={() => changeTextScale(step)}
+                  style={({ pressed }) => [styles.presetChip, selected && styles.presetChipSelected, pressed && styles.pressed]}
+                >
+                  <Text style={[styles.presetChipText, selected && styles.presetChipTextSelected]}>{step.toFixed(2)}x</Text>
+                </Pressable>
+              );
+            })}
+          </View>
+
+          <Text style={styles.note}>
+            {loaded
+              ? "설정은 저장되어 실행 중인 오버레이에 바로 적용됩니다. 오버레이가 꺼져 있으면 다음에 켤 때 적용됩니다."
+              : "저장된 설정을 불러오는 중입니다…"}
+          </Text>
+        </ScrollView>
+
+        <View style={styles.footer}>
+          <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}>
+            <Text style={styles.backButtonText}>오버레이로 돌아가기</Text>
+          </Pressable>
+          <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
+        </View>
+      </View>
+    </ScreenContainer>
+  );
+}
+
+const styles = StyleSheet.create({
+  screen: { flex: 1, backgroundColor: INK, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 },
+  header: { width: "100%", paddingBottom: 6 },
+  headerRow: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
+  title: { color: PAPER, fontSize: 24, fontWeight: "800", letterSpacing: -0.4 },
+  subtitle: { color: "rgba(247,250,252,0.6)", fontSize: 11.5, fontWeight: "700", marginTop: 2 },
+  closeButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(247,250,252,0.08)" },
+  closeButtonText: { color: PAPER, fontSize: 14, fontWeight: "800" },
+  body: { flex: 1, width: "100%" },
+  bodyContent: { paddingBottom: 14 },
+  previewCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 16, borderWidth: 1, borderColor: "rgba(132,191,208,0.32)", backgroundColor: "rgba(247,250,252,0.07)", paddingVertical: 10, paddingHorizontal: 12, marginTop: 4 },
+  previewMeta: { flex: 1, gap: 3 },
+  previewValue: { color: PAPER, fontSize: 15, fontWeight: "800", letterSpacing: 0.4 },
+  previewLabel: { color: "rgba(247,250,252,0.62)", fontSize: 10, fontWeight: "600", lineHeight: 13 },
+  sectionTitle: { color: PAPER, fontSize: 13, fontWeight: "800", marginTop: 16, marginBottom: 8, letterSpacing: 0.2 },
+  swatchGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
+  swatchCell: { width: "17.5%", alignItems: "center", gap: 4, borderRadius: 12, borderWidth: 1, borderColor: "transparent", paddingVertical: 6 },
+  swatchCellSelected: { borderColor: "rgba(34,211,238,0.9)", backgroundColor: "rgba(34,211,238,0.10)" },
+  swatch: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: "rgba(247,250,252,0.35)" },
+  swatchSelected: { borderWidth: 2.5, borderColor: "#22D3EE" },
+  swatchName: { color: "rgba(247,250,252,0.7)", fontSize: 9.5, fontWeight: "700" },
+  swatchNameSelected: { color: PAPER },
+  hexRow: { flexDirection: "row", gap: 8, marginTop: 10 },
+  hexInput: { flex: 1, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", backgroundColor: "rgba(247,250,252,0.10)", color: PAPER, fontSize: 14, fontWeight: "700", letterSpacing: 1, paddingHorizontal: 12 },
+  hexButton: { minHeight: 40, minWidth: 62, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
+  hexButtonText: { color: INK, fontSize: 13, fontWeight: "800" },
+  hexError: { color: "#FF9B9B", fontSize: 10.5, fontWeight: "700", marginTop: 6 },
+  scaleRow: { flexDirection: "row", alignItems: "center", gap: 10 },
+  stepButton: { width: 52, height: 46, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.6)", backgroundColor: "rgba(247,250,252,0.10)" },
+  stepButtonText: { color: PAPER, fontSize: 22, fontWeight: "800", lineHeight: 24 },
+  scaleValueBox: { flex: 1, height: 46, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(34,211,238,0.14)", borderWidth: 1, borderColor: "rgba(34,211,238,0.55)" },
+  scaleValue: { color: "#E6FBFF", fontSize: 17, fontWeight: "800" },
+  scaleHint: { color: "rgba(247,250,252,0.55)", fontSize: 9, fontWeight: "700", marginTop: 1 },
+  presetRow: { flexDirection: "row", gap: 7, marginTop: 8 },
+  presetChip: { flex: 1, minHeight: 34, borderRadius: 10, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.45)", backgroundColor: "rgba(247,250,252,0.06)" },
+  presetChipSelected: { borderColor: "rgba(34,211,238,0.9)", backgroundColor: "rgba(34,211,238,0.2)" },
+  presetChipText: { color: "rgba(247,250,252,0.72)", fontSize: 11, fontWeight: "800" },
+  presetChipTextSelected: { color: "#E6FBFF" },
+  note: { color: "rgba(247,250,252,0.5)", fontSize: 10, fontWeight: "600", lineHeight: 14, marginTop: 14 },
+  footer: { width: "100%", paddingTop: 8, gap: 6, alignItems: "center" },
+  backButton: { width: "100%", minHeight: 48, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
+  backButtonText: { color: INK, fontSize: 15, fontWeight: "800" },
+  credit: { color: "rgba(247,250,252,0.42)", fontSize: 9.5, fontWeight: "700", letterSpacing: 0.5 },
+  pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
+  disabled: { opacity: 0.4 },
+});
