@@ -10,6 +10,7 @@ import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.View
 import android.widget.CheckBox
 import android.widget.FrameLayout
@@ -20,23 +21,33 @@ import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * v3.3 first-run 사용 팁.
+ * v3.4 first-run 사용 팁.
  *
- * A modal card shown on top of the protractor the first time the overlay starts. The four gestures
- * are drawn with [Canvas] (dial + finger, pinch, the 1·2·3 chips, the draggable menu bar) instead of
- * being described in prose, so the whole thing is understood at a glance.
+ * A modal card shown on top of the protractor the first time the overlay starts, and again whenever
+ * the settings screen asks for it. The four gestures are drawn with [Canvas] (dial + finger, pinch,
+ * the 1·2·3 chips, the draggable menu bar) instead of being described in prose, so the whole thing is
+ * understood at a glance.
  *
  * The card fills the screen with a dim scrim that swallows touches, so nothing underneath (the
- * dial, the map) can be operated while the tip is up. "다시 보지 않기" is remembered by
- * [OverlayPrefs.KEY_TIP_DISMISSED] and the settings screen can bring the tip back at any time.
+ * dial, the map) can be operated while the tip is up. "다시 보지 않기" starts from the saved state
+ * ([OverlayPrefs.KEY_TIP_DISMISSED], passed in as [initialDontShowAgain]) and 확인 writes the
+ * checkbox back exactly as it is, so ticking or clearing it both take effect on the next run.
  */
-class OverlayTipView(context: Context) : FrameLayout(context) {
+class OverlayTipView(
+    context: Context,
+    initialDontShowAgain: Boolean = false,
+) : FrameLayout(context) {
 
-    /** Called with true when "다시 보지 않기" was ticked. */
+    /** Called with the checkbox state when "확인 · 시작하기" is pressed. */
     var onDismiss: ((Boolean) -> Unit)? = null
 
     private val density = resources.displayMetrics.density
     private val dontShowAgain = CheckBox(context)
+    private val dontShowRow = LinearLayout(context)
+    private val dontShowLabel = TextView(context)
+    private val rowBackground = GradientDrawable().apply {
+        cornerRadius = dp(12f).toFloat()
+    }
 
     private fun dp(value: Float): Int = (value * density).toInt()
 
@@ -82,13 +93,62 @@ class OverlayTipView(context: Context) : FrameLayout(context) {
         )
 
         dontShowAgain.apply {
-            text = "다시 보지 않기 (다음 실행부터 표시 안 함)"
-            setTextColor(Color.parseColor("#34495A"))
-            textSize = 12.5f
+            // The whole row below is the touch target; the box itself only reports the state.
+            isChecked = initialDontShowAgain
+            isClickable = false
+            isFocusable = false
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
             buttonTintList = ColorStateList.valueOf(Color.parseColor("#0E7490"))
-            setPadding(0, dp(10f), 0, dp(4f))
+            setPadding(0, 0, 0, 0)
         }
-        card.addView(dontShowAgain)
+        dontShowLabel.apply {
+            text = "다시 보지 않기"
+            setTextColor(Color.parseColor("#0D1B2A"))
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false
+        }
+        val caption = TextView(context).apply {
+            text = "다음 실행부터 이 안내를 띄우지 않습니다"
+            setTextColor(Color.parseColor("#5A6B7A"))
+            textSize = 10.5f
+            setPadding(0, dp(2f), 0, 0)
+        }
+        val labelColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(dontShowLabel)
+            addView(caption)
+        }
+        dontShowRow.apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            // 48dp minimum touch height, and the label is inside the same target.
+            minimumHeight = dp(48f)
+            setPadding(dp(6f), dp(6f), dp(10f), dp(6f))
+            isClickable = true
+            isFocusable = true
+            background = rowBackground
+            addView(dontShowAgain)
+            addView(
+                labelColumn,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    marginStart = dp(2f)
+                },
+            )
+            setOnClickListener {
+                dontShowAgain.isChecked = !dontShowAgain.isChecked
+                updateDontShowRow()
+                performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP)
+            }
+        }
+        updateDontShowRow()
+        card.addView(
+            dontShowRow,
+            LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { topMargin = dp(12f) },
+        )
 
         card.addView(
             TextView(context).apply {
@@ -116,6 +176,26 @@ class OverlayTipView(context: Context) : FrameLayout(context) {
             setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
         }
         addView(card, cardParams)
+    }
+
+    /** Fill and outline follow the checkbox, so the chosen state is visible before 확인 is pressed. */
+    private fun updateDontShowRow() {
+        val checked = dontShowAgain.isChecked
+        rowBackground.setColor(
+            if (checked) Color.parseColor("#D6F4FA") else Color.parseColor("#EEF4F8"),
+        )
+        rowBackground.setStroke(
+            dp(if (checked) 1.5f else 1f),
+            if (checked) Color.parseColor("#0E7490") else Color.parseColor("#D6DEE5"),
+        )
+        dontShowLabel.setTextColor(
+            if (checked) Color.parseColor("#06222B") else Color.parseColor("#34495A"),
+        )
+        dontShowRow.contentDescription = if (checked) {
+            "다시 보지 않기, 선택됨"
+        } else {
+            "다시 보지 않기, 선택 안 됨"
+        }
     }
 
     private fun dismiss() {
@@ -165,9 +245,9 @@ class OverlayTipView(context: Context) : FrameLayout(context) {
         private data class Tip(val heading: String, val detail: String)
 
         private val tips = listOf(
-            Tip("한 손가락 · 각도 맞추기", "원판을 끌면 각도선이 따라와요"),
+            Tip("한 손가락 · 각도 맞추기", "원판을 끌면 5° 단위로 각도선이 따라와요"),
             Tip("두 손가락 · 확대·축소", "벌리면 커지고 오므리면 작아져요"),
-            Tip("1 · 2 · 3 · 각도 저장", "누르면 그 자리에 각도가 남아요"),
+            Tip("1 · 2 · 3 · 선택·복원", "짧게: 선택·복원 · 길게: 끄기"),
             Tip("메뉴바 · 끌어서 이동", "메뉴바를 끌면 통째로 옮겨져요"),
         )
 
@@ -261,7 +341,7 @@ class OverlayTipView(context: Context) : FrameLayout(context) {
             canvas.drawCircle(cx + dp(3f), cy + dp(15f), dp(4.5f), stroke)
         }
 
-        /** The 1·2·3 chips: the live one filled, the other two greyed out. */
+        /** The 1·2·3 chips: active, on and off, so both tap states are recognisable. */
         private fun drawSlotsIcon(canvas: Canvas, cx: Float, cy: Float) {
             val chipW = dp(14f)
             val chipH = dp(16f)
@@ -273,17 +353,33 @@ class OverlayTipView(context: Context) : FrameLayout(context) {
             for (slot in 0 until 3) {
                 val left = cx - total / 2f + (chipW + gap) * slot
                 val rect = RectF(left, top, left + chipW, top + chipH)
-                if (slot == 0) {
-                    fill.color = Color.parseColor("#EF4444")
-                    canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), fill)
-                    title.color = paper
-                } else {
-                    fill.color = dead
-                    canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), fill)
-                    stroke.strokeWidth = dp(1f)
-                    stroke.color = Color.parseColor("#9AA7B2")
-                    canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), stroke)
-                    title.color = Color.parseColor("#7C8B98")
+                when (slot) {
+                    0 -> {
+                        // Selected and measuring.
+                        fill.color = Color.parseColor("#EF4444")
+                        canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), fill)
+                        title.color = paper
+                    }
+
+                    1 -> {
+                        // On but not selected.
+                        fill.color = Color.parseColor("#B7DDE8")
+                        canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), fill)
+                        stroke.strokeWidth = dp(1f)
+                        stroke.color = Color.parseColor("#0E7490")
+                        canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), stroke)
+                        title.color = Color.parseColor("#0E7490")
+                    }
+
+                    else -> {
+                        // Hidden: a long press leaves it like this, angle remembered.
+                        fill.color = dead
+                        canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), fill)
+                        stroke.strokeWidth = dp(1f)
+                        stroke.color = Color.parseColor("#9AA7B2")
+                        canvas.drawRoundRect(rect, dp(4.5f), dp(4.5f), stroke)
+                        title.color = Color.parseColor("#7C8B98")
+                    }
                 }
                 title.textSize = dp(9f)
                 canvas.drawText(

@@ -48,7 +48,7 @@ export default function HomeScreen() {
   const [center, setCenter] = useState<Center>({ x: workspaceSize / 2, y: workspaceSize / 2 });
   const [angles, setAngles] = useState<ReadingSlots>(EMPTY_SLOTS);
   const [latestAngle, setLatestAngle] = useState<number | null>(null);
-  const [snapStep, setSnapStep] = useState(1);
+  const [snapStep, setSnapStep] = useState(5);
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [overlayLocked, setOverlayLocked] = useState(false);
   const [menuMode, setMenuMode] = useState<MenuMode>(null);

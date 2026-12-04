@@ -37,8 +37,8 @@ const PALETTE: { name: string; value: string }[] = [
   { name: "보라", value: "#A855F7" },
 ];
 
-const TEXT_SCALE_STEPS = [0.75, 1, 1.25, 1.6];
-const TEXT_SCALE_STEP = 0.05;
+const TEXT_SCALE_STEPS = [1, 1.5, 2];
+const TEXT_SCALE_STEP = 0.1;
 
 function normalizeHex(value: string) {
   const trimmed = value.trim();
@@ -60,7 +60,7 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
   const center = size / 2;
   const radius = center - 6;
   const ticks = useMemo(() => Array.from({ length: 36 }, (_, index) => index * 10), []);
-  const readings = useMemo(() => [38, 212], []);
+  const readings = useMemo(() => [40, 210], []);
 
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
@@ -77,7 +77,7 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
         return <Line key={`tick-${angle}`} x1={outer.x} y1={outer.y} x2={inner.x} y2={inner.y} stroke={accentColor} strokeWidth={isMajor ? 1.6 : 0.8} strokeOpacity={isMajor ? 0.95 : 0.6} />;
       })}
       {[0, 90, 180, 270].map((angle) => {
-        const label = angle === 0 ? "N·0" : `${angle}`;
+        const label = angle === 0 ? "북·0" : `${angle}`;
         const spot = pointAt(center, center, radius - 22, angle);
         return (
           <SvgText key={`label-${angle}`} x={spot.x} y={spot.y + 3} fill={accentColor} fontSize={9 * textScale} fontWeight="700" textAnchor="middle">
@@ -105,7 +105,7 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
           </SvgText>
         );
       })}
-      <Circle cx={center} cy={center} r={5} fill={accentColor} stroke={INK} strokeWidth={1} />
+      <Circle cx={center} cy={center} r={5} fill={accentColor} fillOpacity={0.3} stroke={INK} strokeWidth={1} strokeOpacity={0.3} />
     </Svg>
   );
 }
@@ -161,7 +161,7 @@ export default function SettingsScreen() {
     void apply({ ...settings, textScale: clampTextScale(value) });
   };
 
-  // 사용 팁 다시 보기: '다시 보지 않기'를 해제하고, 오버레이가 돌고 있으면 지금 바로 띄운다.
+  // 사용 팁 다시 보기: 오버레이가 돌고 있으면 지금 바로 띄운다(체크박스는 저장된 상태 그대로).
   const reopenTips = useCallback(async () => {
     const shownNow = await showOverlayTips();
     setTipNote(
@@ -206,7 +206,7 @@ export default function SettingsScreen() {
     return () => subscription.remove();
   }, [leave]);
 
-  const textScaleLabel = `×${settings.textScale.toFixed(2)}`;
+  const textScaleLabel = `×${settings.textScale.toFixed(1)}`;
 
   return (
     <ScreenContainer edges={["top", "bottom", "left", "right"]} containerClassName="bg-background" safeAreaClassName="bg-background">
@@ -287,7 +287,7 @@ export default function SettingsScreen() {
             </Pressable>
             <View style={styles.scaleValueBox}>
               <Text style={styles.scaleValue}>{textScaleLabel}</Text>
-              <Text style={styles.scaleHint}>0.75x – 1.60x</Text>
+              <Text style={styles.scaleHint}>1.0x – 2.0x</Text>
             </View>
             <Pressable
               onPress={() => changeTextScale(settings.textScale + TEXT_SCALE_STEP)}
@@ -306,7 +306,7 @@ export default function SettingsScreen() {
                   onPress={() => changeTextScale(step)}
                   style={({ pressed }) => [styles.presetChip, selected && styles.presetChipSelected, pressed && styles.pressed]}
                 >
-                  <Text style={[styles.presetChipText, selected && styles.presetChipTextSelected]}>{step.toFixed(2)}x</Text>
+                  <Text style={[styles.presetChipText, selected && styles.presetChipTextSelected]}>{step.toFixed(1)}x</Text>
                 </Pressable>
               );
             })}

@@ -23,7 +23,7 @@ export type OverlayState = {
 export type OverlaySettings = {
   /** "#RRGGBB" — one colour for ring, ticks, numbers, 120° guides and angle lines. */
   accentColor: string;
-  /** Text scale, 0.75 – 1.6. */
+  /** Text scale, 1 – 2. */
   textScale: number;
 };
 
@@ -35,8 +35,8 @@ export const DEFAULT_OVERLAY_SETTINGS: OverlaySettings = {
   textScale: 1,
 };
 
-export const MIN_TEXT_SCALE = 0.75;
-export const MAX_TEXT_SCALE = 1.6;
+export const MIN_TEXT_SCALE = 1;
+export const MAX_TEXT_SCALE = 2;
 
 type NativeOverlayPayload = {
   running?: boolean;
@@ -218,21 +218,23 @@ export async function getOverlaySettings(): Promise<OverlaySettings> {
 
 /**
  * Saves colour and text scale and pushes them into the running overlay, so the change is visible
- * on top of the map right away.
+ * on top of the map right away. The scale is clamped to 1 – 2 here as well as in native code, so an
+ * old stored value can never push the overlay outside the range the settings screen offers.
  */
 export async function setOverlaySettings(settings: OverlaySettings): Promise<boolean> {
   if (!nativeOverlay?.setSettings) return false;
+  const textScale = Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, settings.textScale));
   try {
-    return await nativeOverlay.setSettings(settings.accentColor, settings.textScale);
+    return await nativeOverlay.setSettings(settings.accentColor, textScale);
   } catch {
     return false;
   }
 }
 
 /**
- * Settings screen "사용 팁 다시 보기": forgets "다시 보지 않기" and asks the running overlay to show
- * the tip right away. Resolves true when the tip was put on screen, false when it will appear on
- * the next overlay start instead.
+ * Settings screen "사용 팁 다시 보기": asks the running overlay to show the tip right away; the card
+ * opens with the saved "다시 보지 않기" state. Resolves true when the tip was put on screen, false
+ * when the overlay is off and the tip will appear on the next overlay start instead.
  */
 export async function showOverlayTips(): Promise<boolean> {
   if (!nativeOverlay?.showTips) return false;

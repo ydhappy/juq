@@ -22,12 +22,16 @@ import kotlin.math.sin
 /**
  * Transparent 360 degree protractor drawn on top of other apps.
  *
- * v3 behaviour
+ * v3.4 behaviour
  * - The 120° three-sector guide is always drawn (the old 120° toggle is gone).
- * - Three reading slots (1 · 2 · 3). The floating bar of [OverlayService] switches the active slot
- *   and deletes a slot by pressing the same number twice; [toggleSlot] holds that logic.
+ * - Three reading slots (1 · 2 · 3). A short tap on a chip restores a hidden slot at the angle it
+ *   last held (0° the first time) or only selects it; a long press hides the slot but keeps that
+ *   angle for the next tap. [tapSlot] and [hideSlot] hold that logic.
+ * - Every angle snaps to [ANGLE_STEP] (5°), which is why the 120° guide lands exactly on a tick.
  * - A touch or a drag on the dial sets the angle of the active slot, so any reading can be moved
  *   freely. Dragging the centre hub moves the window, and a two finger pinch zooms and pans it.
+ * - The compass word next to a reading is Korean (북·북동·동…), eight points wide.
+ * - The centre pin is drawn 70 % transparent so map labels underneath stay readable.
  * - Ring, ticks, numbers, 120° guides and the reading lines all use one accent colour and one text
  *   scale, both read from [OverlayPrefs] and pushed in by the service.
  */
@@ -65,6 +69,12 @@ class OverlayView(context: Context) : View(context) {
     companion object {
         const val MAX_READINGS = 3
 
+        /** Every angle is snapped to this step, so 0° and 355° are the only extremes (360° → 0°). */
+        const val ANGLE_STEP = 5f
+
+        /** Eight point compass in Korean, clockwise from north. */
+        private val COMPASS_POINTS = arrayOf("북", "북동", "동", "남동", "남", "남서", "서", "북서")
+
         /** Slot colours are only used by the in-app preview; the overlay itself draws in one colour. */
         val READING_COLORS = intArrayOf(
             Color.parseColor("#FF4D4F"),
@@ -75,17 +85,30 @@ class OverlayView(context: Context) : View(context) {
         private val INK = Color.parseColor("#0D1B2A")
         private val PAPER = Color.parseColor("#F7FAFC")
 
-        fun formatLabel(index: Int, angle: Float): String =
-            String.format(Locale.US, "%d) %.1f° %s", index + 1, angle, compassPoint(angle))
+        /** 70 % transparent: 255 × 0.3 ≈ 77. */
+        private const val PIN_ALPHA = 77
 
+        /** "1) 120° 남동" — the degree is always a multiple of [ANGLE_STEP]. */
+        fun formatLabel(index: Int, angle: Float): String =
+            String.format(Locale.US, "%d) %d° %s", index + 1, angle.roundToInt(), compassPoint(angle))
+
+        /** 0° north, 45° apart: 0 북 · 45 북동 · 90 동 · 135 남동 · 180 남 · 225 남서 · 270 서 · 315 북서. */
         fun compassPoint(angle: Float): String {
-            val points = arrayOf(
-                "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-                "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
-            )
-            val normalized = ((angle % 360f) + 360f) % 360f
-            val index = (((normalized + 11.25f) / 22.5f).toInt()) % 16
-            return points[index]
+            val normalized = normalize(angle)
+            val index = (((normalized + 22.5f) / 45f).toInt()) % COMPASS_POINTS.size
+            return COMPASS_POINTS[index]
+        }
+
+        /** Wraps any angle into 0 ≤ angle < 360. */
+        fun normalize(angle: Float): Float = ((angle % 360f) + 360f) % 360f
+
+        /**
+         * Snaps to the nearest 5° and wraps 360° back to 0°. Integer arithmetic keeps the stored
+         * value free of float noise, so a badge never reads "124.99998°".
+         */
+        fun snapAngle(angle: Float): Float {
+            val steps = (normalize(angle) / ANGLE_STEP).roundToInt()
+            return ((steps * ANGLE_STEP.toInt()) % 360).toFloat()
         }
     }
 
@@ -120,7 +143,14 @@ class OverlayView(context: Context) : View(context) {
     private val dragThreshold = 10f * density
     private val hubRadius = 44f * density
 
+    /** Angle of each slot, or null while the slot is hidden. */
     private val readings = arrayOfNulls<Float>(MAX_READINGS)
+
+    /**
+     * Last angle each slot held before it was hidden (0° for a slot never measured). Hiding a slot
+     * through a long press only clears [readings]; the angle waits here until the next short tap.
+     */
+    private val lastAngles = FloatArray(MAX_READINGS) { 0f }
 
     private var downRawX = 0f
     private var downRawY = 0f
@@ -187,10 +217,47 @@ class OverlayView(context: Context) : View(context) {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = true
         contentDescription = "360도 각도기 오버레이"
-        // v3.3: the dial starts with slot 1 live at 0° and slots 2·3 switched off, so the three
-        // chips read as "one angle is being measured" instead of three identical white buttons.
-        readings[0] = 0f
-        activeSlot = 0
+        // v3.4: the pins of the last run come back exactly as they were left (on/off, angle, which
+        // slot was active). Only a fresh install starts with slot 1 live at 0° and slots 2·3 off.
+        if (!restorePins()) {
+            readings[0] = 0f
+            activeSlot = 0
+        }
+    }
+
+    /**
+     * Reads the stored pin state. Returns true whenever a previous run stored one — even when all
+     * three pins had been switched off, which is a state of its own and must not fall back to the
+     * fresh-install default.
+     */
+    private fun restorePins(): Boolean {
+        if (!OverlayPrefs.hasSavedState(context)) return false
+        for (index in readings.indices) {
+            lastAngles[index] = OverlayPrefs.slotAngle(context, index)
+            readings[index] = if (OverlayPrefs.slotOn(context, index)) {
+                snapAngle(lastAngles[index])
+            } else {
+                null
+            }
+        }
+        val savedActive = OverlayPrefs.savedActiveSlot(context)
+        activeSlot = if (savedActive in readings.indices && readings[savedActive] != null) {
+            savedActive
+        } else {
+            firstActiveSlot(excluding = -1)
+        }
+        return true
+    }
+
+    /**
+     * Stores the three pins (on/off, angle, active slot) for the next run. Interactive changes use
+     * apply(); the service's exit paths pass commit = true so the file is on disk before the process
+     * can go away.
+     */
+    fun persistPins(commit: Boolean = false) {
+        val on = BooleanArray(MAX_READINGS) { readings[it] != null }
+        val angles = FloatArray(MAX_READINGS) { readings[it] ?: lastAngles[it] }
+        OverlayPrefs.savePins(context, on, angles, activeSlot, commit)
     }
 
     private fun dp(value: Float) = value * density
@@ -221,36 +288,47 @@ class OverlayView(context: Context) : View(context) {
     fun isSlotOn(slot: Int): Boolean = readings.getOrNull(slot) != null
 
     /**
-     * Behaviour of the `1` · `2` · `3` chips:
-     * - slot off → switch it on at 0° and make it the active slot
-     * - slot on but the active slot is another one → just select it
-     * - slot on and already active → switch it off again
+     * A short tap on the `1` · `2` · `3` chips:
+     * - hidden slot → switch it on again at the angle it last held (0° the first time) and select it
+     * - live slot → just make it the slot the next touch moves (a short tap never hides a pin now)
+     *
+     * Hiding is the long press ([hideSlot]), so the two gestures never fight each other.
      */
-    fun toggleSlot(slot: Int) {
+    fun tapSlot(slot: Int) {
         if (slot < 0 || slot >= MAX_READINGS) return
-        val current = readings[slot]
-        when {
-            current == null -> {
-                readings[slot] = 0f
-                activeSlot = slot
-            }
-
-            activeSlot != slot -> activeSlot = slot
-
-            else -> {
-                readings[slot] = null
-                activeSlot = firstActiveSlot(excluding = slot)
-            }
+        if (readings[slot] == null) {
+            readings[slot] = lastAngles[slot]
         }
+        activeSlot = slot
         invalidate()
         notifyReadings()
+        persistPins()
     }
 
+    /**
+     * A long press on a live chip: hide that pin but remember its angle.
+     * Returns true when a slot was actually hidden, false when it was already off.
+     */
+    fun hideSlot(slot: Int): Boolean {
+        if (slot < 0 || slot >= MAX_READINGS) return false
+        val current = readings[slot] ?: return false
+        lastAngles[slot] = current
+        readings[slot] = null
+        if (activeSlot == slot) activeSlot = firstActiveSlot(excluding = slot)
+        invalidate()
+        notifyReadings()
+        persistPins()
+        return true
+    }
+
+    /** `지우기`: a full reset — every pin and every remembered angle goes back to 0°. */
     fun clearReadings() {
         for (index in readings.indices) readings[index] = null
+        for (index in lastAngles.indices) lastAngles[index] = 0f
         activeSlot = -1
         invalidate()
         notifyReadings()
+        persistPins()
     }
 
     /** Sets the angle of the active slot; falls back to the first empty slot, then to slot 1. */
@@ -261,12 +339,17 @@ class OverlayView(context: Context) : View(context) {
     /** Live updates while a finger drags get notify = false; the release sends the final value. */
     private fun setAngle(angle: Float, notify: Boolean) {
         val slot = resolveTargetSlot()
-        val normalized = ((angle % 360f) + 360f) % 360f
-        val changed = readings[slot] != normalized
-        readings[slot] = normalized
+        val snapped = snapAngle(angle)
+        // Remembered even while the pin is live, so a long press has the newest angle to restore.
+        lastAngles[slot] = snapped
+        val changed = readings[slot] != snapped
+        readings[slot] = snapped
         activeSlot = slot
         if (changed) invalidate()
-        if (notify) notifyReadings()
+        if (notify) {
+            notifyReadings()
+            persistPins()
+        }
     }
 
     private fun resolveTargetSlot(): Int {
@@ -386,7 +469,7 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawLine(startX, startY, endX, endY, tickPaint)
 
             if (isMajor) {
-                val label = if (degree == 0) "N·0" else degree.toString()
+                val label = if (degree == 0) "북·0" else degree.toString()
                 textPaint.textSize = sp((if (isCardinal) 11f else 9.5f) * textScale)
                 val labelRadius = radius - dp(if (isCardinal) 30f else 26f)
                 val labelX = cx + labelRadius * sinValue
@@ -402,16 +485,23 @@ class OverlayView(context: Context) : View(context) {
         }
     }
 
+    /** The centre pin stays 70 % transparent (alpha 77) so place names under it are not covered. */
     private fun drawCentre(canvas: Canvas, cx: Float, cy: Float) {
         // The hub doubles as the window drag handle.
-        centrePaint.color = Color.argb(115, 13, 27, 42)
+        centrePaint.color = Color.argb(PIN_ALPHA, 13, 27, 42)
         canvas.drawCircle(cx, cy, dp(19f), centrePaint)
-        centrePaint.color = alphaColor(accentColor, if (locked) 160 else 225)
+        centrePaint.color = alphaColor(accentColor, PIN_ALPHA)
         canvas.drawCircle(cx, cy, dp(17f), centrePaint)
-        centrePaint.color = Color.argb(235, 13, 27, 42)
+        centrePaint.color = Color.argb(PIN_ALPHA, 13, 27, 42)
         canvas.drawCircle(cx, cy, dp(5.5f), centrePaint)
-        centrePaint.color = alphaColor(accentColor, 255)
+        centrePaint.color = alphaColor(accentColor, PIN_ALPHA)
         canvas.drawCircle(cx, cy, dp(3f), centrePaint)
+        // A hairline ring marks the drag handle without hiding what is underneath.
+        centrePaint.style = Paint.Style.STROKE
+        centrePaint.strokeWidth = dp(1.2f)
+        centrePaint.color = alphaColor(accentColor, 120)
+        canvas.drawCircle(cx, cy, dp(19f), centrePaint)
+        centrePaint.style = Paint.Style.FILL
     }
 
     /** Only the newest reading gets the wide sweep arc so three readings stay readable. */
@@ -746,6 +836,9 @@ class OverlayView(context: Context) : View(context) {
         if (!wasPinching && !wasSuppressed && !wasDragging && wasMeasuring && !draggingFromHub) {
             setActiveAngle(angleAt(event.x, event.y))
         }
+        // A drag saved nothing while it was moving (that would write on every frame), so the angle
+        // it ended on is stored here, when the finger leaves the dial.
+        if (wasMeasuring && !wasPinching && !wasSuppressed) persistPins()
         endDrag()
         resetGestureState()
         if (!wasPinching) performClick()

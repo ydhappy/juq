@@ -18,6 +18,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.view.Gravity
+import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
@@ -35,20 +36,22 @@ import kotlin.math.roundToInt
  * The protractor itself is one TYPE_APPLICATION_OVERLAY window. A second, small window holds the
  * floating control bar:
  *
- *   row 1: 360도
- *   row 2: 1 · 2 · 3 · 지우기 · 잠금 · ⚙️ · ✕
+ *   1 · 2 · 3 · 지우기 · 잠금 · ⚙️ · ✕
  *
- * v3.3: the bar is half transparent and the ⋮⋮ handle is gone — the whole bar drags the window with
- * one finger, and every chip is a step bigger. A third window, [OverlayTipView], shows the use tips
- * on the first run (until "다시 보지 않기" is ticked or the settings screen brings them back).
+ * v3.4: the "360도" name is gone from the bar, so it is one compact row of chips. The bar is half
+ * transparent, the whole bar drags the window with one finger, and every chip is a comfortable touch
+ * target. A third window, [OverlayTipView], shows the use tips on the first run and whenever the
+ * settings screen asks for them again.
  *
- * `1` · `2` · `3` switch a reading slot on, make it the active slot, or switch it off when the same
- * slot is already active ([OverlayView.toggleSlot]). The whole bar is a drag handle: a press that
- * moves further than the system touch slop moves the window, a shorter press is still a button tap.
- * ⚙️ opens the app's settings screen, which is the only path to the app UI; the windows are taken off
- * the screen for as long as that screen is in front ([ACTION_SUSPEND]) so nothing covers it, and the
- * readings survive the visit. ✕ closes the overlay and the app task together. Locking the protractor
- * adds FLAG_NOT_TOUCHABLE so the map underneath receives every touch.
+ * `1` · `2` · `3`: a short tap brings a hidden pin back at the angle it last held (or just selects a
+ * live one), a long press hides the pin but keeps its angle ([OverlayView.tapSlot],
+ * [OverlayView.hideSlot]). `지우기` is the full reset: every pin and every remembered angle. The whole
+ * bar is a drag handle: a press that moves further than the system touch slop moves the window, a
+ * shorter press is still a button tap. ⚙️ opens the app's settings screen, which is the only path to
+ * the app UI; the windows are taken off the screen for as long as that screen is in front
+ * ([ACTION_SUSPEND]) so nothing covers it, and the readings survive the visit. ✕ closes the overlay
+ * and the app task together. Locking the protractor adds FLAG_NOT_TOUCHABLE so the map underneath
+ * receives every touch.
  */
 class OverlayService : Service(), OverlayView.Listener {
 
@@ -133,7 +136,6 @@ class OverlayService : Service(), OverlayView.Listener {
     private var tipOffered: Boolean = false
     private var lockChip: TextView? = null
     private var clearChip: TextView? = null
-    private var brandChip: TextView? = null
     private val slotChips = arrayOfNulls<TextView>(OverlayView.MAX_READINGS)
 
     private var sizePx: Int = 0
@@ -208,14 +210,18 @@ class OverlayService : Service(), OverlayView.Listener {
         normalizeProtractorSize()
         clampProtractorPosition()
         clampChipsPosition()
+        persistWindowGeometry()
     }
 
     override fun onDestroy() {
+        // The ✕ exit, the notification's "오버레이 끄기" and a system stop all pass here: store the
+        // pins and the window geometry synchronously so the next run opens exactly on this state.
+        persistState(commit = true)
         isRunning = false
         isSuspended = false
         protractorAttached = false
         chipsAttached = false
-        hideTip(false)
+        hideTip()
         activeReadings = ""
         slotReadings = "_|_|_"
         activeSlotIndex = -1
@@ -287,8 +293,13 @@ class OverlayService : Service(), OverlayView.Listener {
         view.textScale = textScale
         view.alpha = if (isLocked) 0.92f else 1f
 
-        sizePx = min((min(screenWidth, screenHeight) * 0.78f).toInt(), dp(460f))
+        val defaultSize = min((min(screenWidth, screenHeight) * 0.78f).toInt(), dp(460f))
             .coerceAtLeast(dp(200f))
+        // v3.4: the dial opens at the size and place it was left at, so the pins land on the same
+        // spot of the map they were measured on. A saved size that no longer fits is clamped.
+        val saved = OverlayPrefs.savedDial(this)
+        val maximum = max(dp(180f), min(screenWidth, screenHeight) - dp(8f))
+        sizePx = saved?.size?.coerceIn(dp(180f), maximum) ?: defaultSize
         val params = WindowManager.LayoutParams(
             sizePx,
             sizePx,
@@ -297,8 +308,10 @@ class OverlayService : Service(), OverlayView.Listener {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = (screenWidth - sizePx) / 2
-            y = (screenHeight - sizePx) / 2
+            x = (saved?.x ?: (screenWidth - sizePx) / 2)
+                .coerceIn(0, max(0, screenWidth - sizePx))
+            y = (saved?.y ?: (screenHeight - sizePx) / 2)
+                .coerceIn(0, max(0, screenHeight - sizePx))
         }
         if (isLocked) {
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -315,7 +328,8 @@ class OverlayService : Service(), OverlayView.Listener {
      */
     private fun hideOverlayWindows() {
         isSuspended = true
-        hideTip(false)
+        hideTip()
+        persistState()
         if (protractorAttached) {
             protractorView?.let { view ->
                 try {
@@ -348,18 +362,17 @@ class OverlayService : Service(), OverlayView.Listener {
         showTip()
     }
 
-    /** Settings screen "사용 팁 다시 보기": forget the dismissal and show it right now. */
+    /** Settings screen "사용 팁 다시 보기": show the tip now, with the saved checkbox state. */
     private fun showTipsNow() {
-        OverlayPrefs.setTipDismissed(this, false)
         tipOffered = true
-        hideTip(false)
+        hideTip()
         showTip()
     }
 
     private fun showTip() {
         if (tipAttached) return
-        val view = tipView ?: OverlayTipView(this).also { created ->
-            created.onDismiss = { dontShowAgain -> hideTip(dontShowAgain) }
+        val view = tipView ?: OverlayTipView(this, OverlayPrefs.tipDismissed(this)).also { created ->
+            created.onDismiss = { dontShowAgain -> closeTip(dontShowAgain) }
             tipView = created
         }
         val params = tipParams ?: WindowManager.LayoutParams(
@@ -381,8 +394,14 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
-    private fun hideTip(dontShowAgain: Boolean) {
-        if (dontShowAgain) OverlayPrefs.setTipDismissed(this, true)
+    /** The card's 확인 button: store exactly what the checkbox says, then take the window down. */
+    private fun closeTip(dontShowAgain: Boolean) {
+        OverlayPrefs.setTipDismissed(this, dontShowAgain)
+        hideTip()
+    }
+
+    /** Removes the tip window without touching the saved "다시 보지 않기" choice. */
+    private fun hideTip() {
         if (tipAttached) {
             tipView?.let { view ->
                 try {
@@ -399,9 +418,9 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun createChips() {
         // The whole bar drags the window; a short press still reaches the chip underneath.
-        val container = ControlBar(this, ::beginBarDrag, ::moveBar, {}).apply {
+        val container = ControlBar(this, ::beginBarDrag, ::moveBar, ::finishBarDrag).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            setPadding(dp(6f), dp(5f), dp(6f), dp(5f))
             // 50% transparent: the map stays readable behind the bar (v3.3).
             background = roundedBackground(
                 Color.argb(128, 13, 27, 42),
@@ -410,24 +429,7 @@ class OverlayService : Service(), OverlayView.Listener {
             )
         }
 
-        val brand = TextView(this).apply {
-            text = "360도"
-            setTextColor(Color.parseColor("#FFB84D"))
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(5f), dp(1f), dp(5f), dp(3f))
-            gravity = Gravity.CENTER_VERTICAL
-            includeFontPadding = false
-        }
-        brandChip = brand
-
-        // v3.3: the ⋮⋮ drag handle is gone — the whole bar is the handle, so it needs no extra glyph.
-        val row1 = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            addView(brand)
-        }
-
+        // v3.4: the "360도" label is gone — the bar is only the chips it acts on, one compact row.
         val gearChip = makeChip("⚙️") { openSettingsScreen() }
         val closeChip = makeChip("✕") { exitApp() }
         val lock = makeChip("잠금") { toggleLock() }
@@ -435,23 +437,32 @@ class OverlayService : Service(), OverlayView.Listener {
         lockChip = lock
         clearChip = clear
 
-        val row2 = LinearLayout(this).apply {
+        val row = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         for (slot in 0 until OverlayView.MAX_READINGS) {
             val chip = makeChip("${slot + 1}") { selectSlot(slot) }
+            // Short tap: restore or select. Long press: hide, keeping the angle for the next tap.
+            chip.setOnLongClickListener {
+                val hidden = protractorView?.hideSlot(slot) ?: false
+                if (hidden) {
+                    it.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                    updateChips()
+                }
+                true
+            }
             slotChips[slot] = chip
-            row2.addView(chip)
+            row.addView(chip)
         }
-        row2.addView(clear)
-        row2.addView(lock)
-        row2.addView(gearChip)
-        row2.addView(closeChip)
+        row.addView(clear)
+        row.addView(lock)
+        row.addView(gearChip)
+        row.addView(closeChip)
 
-        container.addView(row1)
-        container.addView(row2)
+        container.addView(row)
 
+        val savedBar = OverlayPrefs.savedBarPosition(this)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -461,9 +472,13 @@ class OverlayService : Service(), OverlayView.Listener {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(10f)
-            y = dp(48f)
+            x = savedBar?.first ?: dp(10f)
+            y = savedBar?.second ?: dp(48f)
         }
+        // The bar is laid out after this, so its real width is unknown here; keep the restored
+        // position roughly on screen and let the first drag clamp it exactly.
+        params.x = params.x.coerceIn(0, max(0, screenWidth - dp(240f)))
+        params.y = params.y.coerceIn(0, max(0, screenHeight - dp(60f)))
         chipsView = container
         chipsParams = params
         chipsAttached = false
@@ -537,7 +552,7 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun selectSlot(slot: Int) {
         if (slot < 0 || slot >= OverlayView.MAX_READINGS) return
-        protractorView?.toggleSlot(slot)
+        protractorView?.tapSlot(slot)
         updateChips()
     }
 
@@ -566,7 +581,6 @@ class OverlayService : Service(), OverlayView.Listener {
         clearChip?.setTextColor(
             if (count > 0) Color.parseColor("#FFB3AD") else Color.argb(150, 247, 250, 252),
         )
-        brandChip?.setTextColor(accentColor)
     }
 
     private fun applySettings() {
@@ -664,6 +678,7 @@ class OverlayService : Service(), OverlayView.Listener {
 
     /** ✕ on the bar: close the overlay and the app task together. */
     private fun exitApp() {
+        persistState(commit = true)
         OverlayModule.finishApp()
         stopSelf()
     }
@@ -779,6 +794,34 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
+    /** The bar was let go: store where it sits so the next run puts it back there. */
+    private fun finishBarDrag() {
+        persistWindowGeometry()
+    }
+
+    // ---------------------------------------------------------------- saved state
+
+    /**
+     * Stores the pins (through [OverlayView.persistPins]) and the window geometry of the moment.
+     * [commit] is used on the exit paths so the SharedPreferences file is on disk before the process
+     * may be torn down.
+     */
+    private fun persistState(commit: Boolean = false) {
+        protractorView?.persistPins(commit)
+        persistWindowGeometry(commit)
+    }
+
+    private fun persistWindowGeometry(commit: Boolean = false) {
+        val dial = protractorParams
+        if (sizePx > 0 && dial != null) {
+            OverlayPrefs.saveDial(this, OverlayPrefs.DialGeometry(sizePx, dial.x, dial.y), commit)
+        }
+        val bar = chipsParams
+        if (bar != null) {
+            OverlayPrefs.saveBarPosition(this, bar.x, bar.y, commit)
+        }
+    }
+
     // ---------------------------------------------------------------- OverlayView.Listener
 
     override fun onDragStart(rawX: Float, rawY: Float) {
@@ -797,7 +840,8 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     override fun onDragEnd() {
-        // Position is already applied on every move; nothing to commit.
+        // Position is already applied on every move; only the last one is worth storing.
+        persistWindowGeometry()
     }
 
     override fun onScaleRequested(

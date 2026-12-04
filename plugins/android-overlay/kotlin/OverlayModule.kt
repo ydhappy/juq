@@ -266,15 +266,19 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         }
     }
 
-    /** Settings screen: shows the first-run 사용 팁 again, now if the overlay is running. */
+    /** Settings screen: shows the 사용 팁 again, now if the overlay is running. */
     @ReactMethod
     fun showTips(promise: Promise) {
         try {
-            OverlayPrefs.setTipDismissed(reactContext, false)
             if (OverlayService.isRunning) {
+                // The card opens with the saved checkbox state and writes back only what 확인 says.
                 sendServiceAction(OverlayService.ACTION_SHOW_TIPS)
+                promise.resolve(true)
+            } else {
+                // No overlay on screen: bring the tip back for the next start.
+                OverlayPrefs.setTipDismissed(reactContext, false)
+                promise.resolve(false)
             }
-            promise.resolve(OverlayService.isRunning)
         } catch (error: Exception) {
             promise.reject("overlay_tips_failed", error.message, error)
         }

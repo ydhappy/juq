@@ -33,18 +33,15 @@ export function snapMeasuredAngle(angle: number, step: number) {
   return wrapAngle(Math.round(angle / step) * step);
 }
 
-const COMPASS_POINTS = [
-  "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
-] as const;
+const COMPASS_POINTS = ["북", "북동", "동", "남동", "남", "남서", "서", "북서"] as const;
 
 export function compassPoint(angle: number) {
   const normalized = wrapAngle(angle);
-  const index = Math.floor((normalized + 11.25) / 22.5) % 16;
+  const index = Math.floor((normalized + 22.5) / 45) % 8;
   return COMPASS_POINTS[index];
 }
 
-/** "1) 45.2° NE" — the same label the native overlay badge draws. */
+/** "1) 45° 북동" — the same label the native overlay badge draws (5° steps, Korean compass). */
 export function formatReadingLabel(slot: number, angle: number) {
-  return `${slot + 1}) ${angle.toFixed(1)}° ${compassPoint(angle)}`;
+  return `${slot + 1}) ${Math.round(angle)}° ${compassPoint(angle)}`;
 }

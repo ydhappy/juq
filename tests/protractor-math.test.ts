@@ -42,15 +42,19 @@ describe("각도기 수학", () => {
     expect(workspacePointToAngle(110, 180, 210, 180)).toBe(270);
   });
 
-  it("각도를 16방위 표기로 바꾸고 1~3번 슬롯 라벨을 만든다", () => {
-    expect(compassPoint(0)).toBe("N");
-    expect(compassPoint(45)).toBe("NE");
-    expect(compassPoint(90)).toBe("E");
-    expect(compassPoint(180)).toBe("S");
-    expect(compassPoint(285.4)).toBe("WNW");
-    expect(compassPoint(359)).toBe("N");
-    expect(formatReadingLabel(0, 45.2)).toBe("1) 45.2° NE");
-    expect(formatReadingLabel(2, 285.4)).toBe("3) 285.4° WNW");
+  it("각도를 한글 8방위로 바꾸고 1~3번 슬롯 라벨을 만든다", () => {
+    expect(compassPoint(0)).toBe("북");
+    expect(compassPoint(45)).toBe("북동");
+    expect(compassPoint(90)).toBe("동");
+    expect(compassPoint(135)).toBe("남동");
+    expect(compassPoint(180)).toBe("남");
+    expect(compassPoint(225)).toBe("남서");
+    expect(compassPoint(270)).toBe("서");
+    expect(compassPoint(315)).toBe("북서");
+    expect(compassPoint(285.4)).toBe("서");
+    expect(compassPoint(359)).toBe("북");
+    expect(formatReadingLabel(0, 45)).toBe("1) 45° 북동");
+    expect(formatReadingLabel(2, 285)).toBe("3) 285° 서");
   });
 
   it("측정값을 선택한 눈금 단위로 반올림하고 360도 경계를 넘기지 않는다", () => {

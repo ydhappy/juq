@@ -65,15 +65,19 @@ APK는 Android 13(API 33) 이상 + `arm64-v8a` 전용이며, `expo-build-propert
 
 ### 슬롯 3개와 `1` `2` `3` `지우기`
 
-`OverlayView.toggleSlot(slot)`가 세 가지를 한 곳에서 처리한다.
+`OverlayView.tapSlot(slot)`(짧은 탭)과 `OverlayView.hideSlot(slot)`(길게 누르기)가 나누어 처리한다.
 
 | 상태 | 동작 |
 | --- | --- |
-| 슬롯이 꺼져 있음 | 0°로 켜고 활성 슬롯으로 선택 |
+| 슬롯이 꺼져 있음 | `lastAngles[slot]`(마지막 각도, 처음엔 0°)으로 켜고 활성 슬롯으로 선택 |
 | 슬롯이 켜져 있고 다른 슬롯이 활성 | 그 슬롯을 활성으로 전환(값 유지) |
-| 슬롯이 켜져 있고 이미 활성 | 그 슬롯만 끔(다른 슬롯이 있으면 그쪽이 활성) |
+| 슬롯이 켜져 있고 이미 활성 | 짧은 탭: 그대로 선택 유지 / **길게 누르기: 핀을 숨기고 각도는 기억** |
 
-각도기 위 터치·드래그는 `setActiveAngle()`로 활성 슬롯(없으면 빈 첫 슬롯, 그것도 없으면 1번)의 값을 바꾼다. 드래그 중에는 화면만 갱신하고(`notify = false`), 손을 떼면 최종값을 서비스·JS에 알린다. `지우기`(`ACTION_CLEAR_ANGLES`)는 세 슬롯을 모두 비우고 활성 슬롯을 없앤다.
+각도기 위 터치·드래그는 `setActiveAngle()`로 활성 슬롯(없으면 빈 첫 슬롯, 그것도 없으면 1번)의 값을 바꾼다. 값은 항상 5° 단위로 스냅되고(`snapAngle`), 드래그 중에는 화면만 갱신하며(`notify = false`), 손을 떼면 최종값을 저장하고 서비스·JS에 알린다. `지우기`(`ACTION_CLEAR_ANGLES`)는 세 슬롯과 기억된 각도를 모두 0°로 되돌리고 활성 슬롯을 없앤다.
+
+### 마지막 상태 저장과 복원
+
+`OverlayPrefs`가 슬롯별 `slot_N_on`(켜짐)·`slot_N_angle`(마지막 각도), `active_slot`, `has_saved_state`, 그리고 `dial_size`·`dial_x`·`dial_y`·`bar_x`·`bar_y`를 저장한다. 각도·슬롯 변경은 `apply()`로 즉시, `✕` 종료와 `onDestroy`는 `commit()`으로 디스크에 확정한다. `OverlayView` 생성 시 `has_saved_state`가 true면 그대로 복원하고(모두 꺼진 상태도 유효한 상태로 복원), 저장값이 없는 첫 실행만 1번 0° 활성·2·3번 꺼짐으로 시작한다. 창 크기·위치는 화면 밖으로 나가지 않게 클램프한 뒤 복원한다.
 
 ### 통일 색상·글자 크기
 
