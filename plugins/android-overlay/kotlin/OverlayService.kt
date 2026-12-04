@@ -417,18 +417,18 @@ class OverlayService : Service(), OverlayView.Listener {
         ).apply { marginStart = dp(4f) }
     }
 
-    private fun chipBackground(active: Boolean, on: Boolean): GradientDrawable {
+    private fun chipBackground(active: Boolean, on: Boolean, color: Int = accentColor): GradientDrawable {
         val fill: Int
         val stroke: Int
         val strokeWidth = dp(if (active) 2f else 1f)
         when {
             active -> {
-                fill = accentColor
+                fill = color
                 stroke = Color.argb(220, 13, 27, 42)
             }
 
             on -> {
-                fill = Color.argb(70, Color.red(accentColor), Color.green(accentColor), Color.blue(accentColor))
+                fill = Color.argb(70, Color.red(color), Color.green(color), Color.blue(color))
                 stroke = Color.argb(160, 13, 27, 42)
             }
 
@@ -444,8 +444,8 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
-    private fun chipTextColor(active: Boolean, on: Boolean): Int = when {
-        active -> if (isDarkColor(accentColor)) Color.parseColor("#F7FAFC") else Color.parseColor("#0D1B2A")
+    private fun chipTextColor(active: Boolean, on: Boolean, color: Int = accentColor): Int = when {
+        active -> if (isDarkColor(color)) Color.parseColor("#F7FAFC") else Color.parseColor("#0D1B2A")
         on -> Color.parseColor("#0D1B2A")
         else -> Color.parseColor("#60727E")
     }
@@ -474,8 +474,9 @@ class OverlayService : Service(), OverlayView.Listener {
             val chip = slotChips[slot] ?: continue
             val on = slotValues[slot] != null
             val active = activeSlot == slot
-            chip.setTextColor(chipTextColor(active, on))
-            chip.background = chipBackground(active, on)
+            val color = OverlayView.READING_COLORS.getOrElse(slot) { accentColor }
+            chip.setTextColor(chipTextColor(active, on, color))
+            chip.background = chipBackground(active, on, color)
         }
 
         val count = slotValues.count { value -> value != null }

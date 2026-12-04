@@ -64,6 +64,7 @@ const config: ExpoConfig = {
     edgeToEdgeEnabled: true,
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
+    versionCode: Math.max(Number(process.env.GITHUB_RUN_NUMBER || 1) + 100, 100),
     permissions: ["SYSTEM_ALERT_WINDOW"],
   },
   web: {

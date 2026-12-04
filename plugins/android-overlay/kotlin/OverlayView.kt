@@ -126,6 +126,8 @@ class OverlayView(context: Context) : View(context) {
     // finger lands, and the window is only ever placed from those fixed values.
     private var pinchStartSpan = 0f
     private var pinchStartSize = 0f
+    private var preTouchReadings: Array<Float?>? = null
+    private var preTouchActiveSlot: Int = -1
     private var lastPinchSize = 0f
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -182,6 +184,8 @@ class OverlayView(context: Context) : View(context) {
 
     private fun alphaColor(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
+
+    private fun slotColor(slot: Int): Int = READING_COLORS.getOrElse(slot) { accentColor }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
@@ -400,7 +404,7 @@ class OverlayView(context: Context) : View(context) {
         val newestIndex = readings.indices.lastOrNull { readings[it] != null } ?: return
         val angle = readings[newestIndex] ?: return
         sweepPaint.strokeWidth = dp(2f)
-        sweepPaint.color = alphaColor(accentColor, 100)
+        sweepPaint.color = alphaColor(slotColor(newestIndex), 115)
         val sweepRect = RectF(
             cx - radius * 0.35f,
             cy - radius * 0.35f,
@@ -414,6 +418,7 @@ class OverlayView(context: Context) : View(context) {
         readings.forEachIndexed { index, value ->
             val angle = value ?: return@forEachIndexed
             val isActive = index == activeSlot
+            val color = slotColor(index)
             val radians = Math.toRadians(angle.toDouble())
             val sinValue = sin(radians).toFloat()
             val cosValue = cos(radians).toFloat()
@@ -425,11 +430,11 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawLine(cx, cy, endX, endY, headingPaint)
 
             headingPaint.strokeWidth = dp(if (isActive) 4.6f else 2.8f)
-            headingPaint.color = alphaColor(accentColor, if (isActive) 255 else 195)
+            headingPaint.color = alphaColor(color, if (isActive) 255 else 210)
             canvas.drawLine(cx, cy, endX, endY, headingPaint)
 
             val capRadius = dp(if (isActive) 10.5f else 9f)
-            capPaint.color = alphaColor(accentColor, if (isActive) 255 else 220)
+            capPaint.color = alphaColor(color, if (isActive) 255 else 230)
             canvas.drawCircle(endX, endY, capRadius, capPaint)
             capRingPaint.strokeWidth = dp(1.8f)
             capRingPaint.color = Color.argb(150, 13, 27, 42)
@@ -438,7 +443,7 @@ class OverlayView(context: Context) : View(context) {
             val previousAlign = textPaint.textAlign
             textPaint.textAlign = Paint.Align.CENTER
             textPaint.textSize = sp((if (isActive) 10.5f else 9.5f) * textScale)
-            textPaint.color = INK
+            textPaint.color = PAPER
             canvas.drawText(
                 "${index + 1}",
                 endX,
@@ -449,7 +454,7 @@ class OverlayView(context: Context) : View(context) {
 
             if (isActive) {
                 capRingPaint.strokeWidth = dp(1.4f)
-                capRingPaint.color = alphaColor(accentColor, 235)
+                capRingPaint.color = alphaColor(color, 235)
                 canvas.drawCircle(endX, endY, capRadius + dp(3.4f), capRingPaint)
             }
         }
@@ -519,8 +524,9 @@ class OverlayView(context: Context) : View(context) {
             if (value == null) return@forEachIndexed
             val centerY = top + dp(4f) + lineHeight * row + lineHeight / 2f
             val isActive = index == activeSlot
+            val color = slotColor(index)
             if (isActive) {
-                badgePaint.color = alphaColor(accentColor, 46)
+                badgePaint.color = alphaColor(color, 56)
                 val highlight = RectF(
                     rect.left + dp(3f),
                     centerY - lineHeight / 2f,
@@ -529,7 +535,7 @@ class OverlayView(context: Context) : View(context) {
                 )
                 canvas.drawRoundRect(highlight, dp(7f), dp(7f), badgePaint)
             }
-            badgeDotPaint.color = alphaColor(accentColor, if (isActive) 255 else 190)
+            badgeDotPaint.color = alphaColor(color, if (isActive) 255 else 210)
             canvas.drawCircle(rect.left + padding + dotRadius, centerY, dotRadius, badgeDotPaint)
             badgeTextPaint.color = if (isActive) alphaColor(PAPER, 255) else alphaColor(PAPER, 205)
             canvas.drawText(
@@ -614,6 +620,14 @@ class OverlayView(context: Context) : View(context) {
         suppressTouch = true
         measuring = false
         endDrag()
+        val saved = preTouchReadings
+        if (saved != null) {
+            for (i in readings.indices) readings[i] = saved[i]
+            activeSlot = preTouchActiveSlot
+            preTouchReadings = null
+            invalidate()
+            notifyReadings()
+        }
         if (event.pointerCount < 2) return
         pinchStartSpan = spanOf(event).coerceAtLeast(dp(16f))
         pinchStartSize = width.toFloat().coerceAtLeast(1f)
@@ -681,9 +695,12 @@ class OverlayView(context: Context) : View(context) {
                 if (isOnHub(event.x, event.y)) {
                     measuring = false
                     draggingFromHub = true
+                    preTouchReadings = null
                 } else {
                     draggingFromHub = false
                     measuring = true
+                    preTouchReadings = readings.copyOf()
+                    preTouchActiveSlot = activeSlot
                     setActiveAngle(angleAt(event.x, event.y))
                 }
                 return true
@@ -715,6 +732,7 @@ class OverlayView(context: Context) : View(context) {
                 }
                 measuring = false
                 suppressTouch = false
+                preTouchReadings = null
                 performClick()
                 return true
             }
@@ -723,6 +741,7 @@ class OverlayView(context: Context) : View(context) {
                 isPressed = false
                 measuring = false
                 suppressTouch = false
+                preTouchReadings = null
                 endDrag()
                 return true
             }
