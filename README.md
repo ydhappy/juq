@@ -13,6 +13,8 @@
 https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk
 ```
 
+검증된 릴리스(2026-12-04, run `47336155226`, 릴리스 `apk-18`): 49MB, `com.app.juq` versionCode 1 / versionName 1.0.0, minSdk 24 / targetSdk 36, `apksigner verify` 통과(V2 서명 `CN=Juq 360`, CI 키스토어). 이 APK의 JS 번들과 네이티브 오버레이(3개 각도·`clearAngles`)가 v2 코드로 빌드된 것을 확인했습니다.
+
 ## 설치와 사용
 
 1. 위 링크에서 `juq-360-release.apk`를 내려받아 설치합니다. (Android 설정에서 ‘출처를 알 수 없는 앱’ 허용 필요)
