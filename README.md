@@ -34,7 +34,9 @@ https://github.com/ydhappy/juq/releases/latest/download/angle360.apk
 
 CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴리스에 `angle360.apk` 이름으로도 올려 두어 위 고정 링크로 받을 수 있습니다. (`angle360.apk`가 아직 없다면 `https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk`를 사용하세요.)
 
-검증된 릴리스(2026-12-04, run `47349205552`, 릴리스 `apk-20`): 두 파일 모두 50,660,857 bytes(49MB), `com.app.juq` versionCode 1 / versionName 1.0.0, minSdk 24 / targetSdk 36, `apksigner verify` 통과(V2 서명 `CN=Juq 360`, CI 키스토어). 앱 라벨이 `360도`로 바뀐 것과 네이티브 오버레이 문자열(`juq_overlay_settings`, `OverlayPrefs`, `터치: 각도`)·JS 번들(`360도 설정`, `accentColor`, `moveTaskToBack`)이 v3 코드로 빴드된 것을 APK 안에서 확인했습니다.
+검증된 릴리스(2026-12-04, run `47354806216`, 릴리스 `apk-21`, 커밋 `d3c0484`): 두 자산 모두 **23,768,878 bytes(22.7MB)**, sha256 `b1ffbb7fb8bde39f0ecfc72f902af10e6737c167feaed1cf8841b42fde060ed8`, `com.app.juq` versionCode 1 / versionName 1.0.0, **minSdk 33 / targetSdk 36**, `apksigner` V2 서명 `CN=Juq 360`. APK 안에서 `lib/arm64-v8a`만 있고 `.so` 22개가 모두 deflate 압축, dex가 10.79MB(R8 적용, `:app:minifyReleaseWithR8` 로그 확인), `com.app.juq.overlay.OverlayModule`·`OverlayService`·`MainActivity` 등 keep 규칙 대상 클래스가 남아 있고, JS 번들에 `360도 설정`·`앱 종료`·`pauseOverlay`·`exitApp`이 포함된 것을 확인했습니다.
+
+이전 릴리스(2026-12-04, run `47349205552`, 릴리스 `apk-20`, v3): 50,660,857 bytes(49MB), minSdk 24 / targetSdk 36 — v3.1에서 **용량 53% 감소**.
 
 ## 설치와 사용
 
