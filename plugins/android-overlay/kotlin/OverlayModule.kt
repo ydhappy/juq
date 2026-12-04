@@ -215,7 +215,9 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
     /** Used by the settings screen's "오버레이로 돌아가기" button. */
     @ReactMethod
     fun moveTaskToBack(promise: Promise) {
-        val activity = currentActivity
+        // ReactContextBaseJavaModule#getCurrentActivity is deprecated in RN 0.80+; read it from the
+        // application context instead (null when no activity is attached).
+        val activity = reactContext.currentActivity
         if (activity == null) {
             promise.resolve(false)
             return
