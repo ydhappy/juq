@@ -127,7 +127,7 @@ jobs:
           KEYSTORE_PASSWORD: ${{ secrets.JUQ_KEYSTORE_PASSWORD }}
         run: |
           set -euo pipefail
-          echo "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> gradle.properties
+          printf '\n%s\n' "org.gradle.jvmargs=-Xmx4096m -XX:MaxMetaspaceSize=1024m -Dfile.encoding=UTF-8" >> gradle.properties
           chmod +x gradlew
           JUQ_KEYSTORE_PATH="$RUNNER_TEMP/juq-release.jks" \
           JUQ_KEYSTORE_PASSWORD="${KEYSTORE_PASSWORD:-juq360release}" \
