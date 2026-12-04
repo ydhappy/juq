@@ -32,3 +32,19 @@ export function snapMeasuredAngle(angle: number, step: number) {
   if (step <= 1) return wrapAngle(Math.round(angle));
   return wrapAngle(Math.round(angle / step) * step);
 }
+
+const COMPASS_POINTS = [
+  "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+  "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+] as const;
+
+export function compassPoint(angle: number) {
+  const normalized = wrapAngle(angle);
+  const index = Math.floor((normalized + 11.25) / 22.5) % 16;
+  return COMPASS_POINTS[index];
+}
+
+/** "1) 45.2° NE" — the same label the native overlay badge draws. */
+export function formatReadingLabel(slot: number, angle: number) {
+  return `${slot + 1}) ${angle.toFixed(1)}° ${compassPoint(angle)}`;
+}

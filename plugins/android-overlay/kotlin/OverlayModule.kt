@@ -16,7 +16,8 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 
 /**
  * React Native bridge for the system overlay:
- * hasPermission / requestPermission / startOverlay / stopOverlay / isRunning.
+ * hasPermission / requestPermission / startOverlay / stopOverlay / isRunning / setLocked /
+ * setSectors / clearAngles.
  */
 class OverlayModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -28,8 +29,8 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         @Volatile
         private var instance: OverlayModule? = null
 
-        fun emitState(running: Boolean, locked: Boolean, sectors: Boolean) {
-            instance?.sendState(running, locked, sectors)
+        fun emitState(running: Boolean, locked: Boolean, sectors: Boolean, angles: String) {
+            instance?.sendState(running, locked, sectors, angles)
         }
     }
 
@@ -110,6 +111,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         state.putBoolean("running", OverlayService.isRunning)
         state.putBoolean("locked", OverlayService.isLocked)
         state.putBoolean("permission", canDrawOverlays())
+        state.putString("angles", OverlayService.activeReadings)
         promise.resolve(state)
     }
 
@@ -136,6 +138,16 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun clearAngles(promise: Promise) {
+        if (!OverlayService.isRunning) {
+            promise.reject("overlay_not_running", "오버레이가 실행 중이 아닙니다.")
+            return
+        }
+        sendServiceAction(OverlayService.ACTION_CLEAR_ANGLES)
+        promise.resolve(true)
+    }
+
+    @ReactMethod
     fun addListener(eventName: String) {
         // Required by NativeEventEmitter; the module emits OverlayStateChanged events.
     }
@@ -156,13 +168,14 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
 
     private fun canDrawOverlays(): Boolean = Settings.canDrawOverlays(reactContext)
 
-    private fun sendState(running: Boolean, locked: Boolean, sectors: Boolean) {
+    private fun sendState(running: Boolean, locked: Boolean, sectors: Boolean, angles: String) {
         mainHandler.post {
             try {
                 val payload: WritableMap = Arguments.createMap().apply {
                     putBoolean("running", running)
                     putBoolean("locked", locked)
                     putBoolean("sectors", sectors)
+                    putString("angles", angles)
                     putBoolean("permission", canDrawOverlays())
                 }
                 reactContext

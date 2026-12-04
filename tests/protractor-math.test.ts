@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { angleDifference, clampNumber, pointToAngle, scaleFromPinch, snapAngle, snapMeasuredAngle, workspacePointToAngle, wrapAngle } from "../lib/protractor-math";
+import { angleDifference, clampNumber, compassPoint, formatReadingLabel, pointToAngle, scaleFromPinch, snapAngle, snapMeasuredAngle, workspacePointToAngle, wrapAngle } from "../lib/protractor-math";
 
 describe("각도기 수학", () => {
   it("임의의 각도를 0도 이상 360도 미만 범위로 정규화한다", () => {
@@ -40,6 +40,17 @@ describe("각도기 수학", () => {
     expect(workspacePointToAngle(310, 180, 210, 180)).toBe(90);
     expect(workspacePointToAngle(210, 280, 210, 180)).toBe(180);
     expect(workspacePointToAngle(110, 180, 210, 180)).toBe(270);
+  });
+
+  it("각도를 16방위 표기로 바꾸고 1~3번 슬롯 라벨을 만든다", () => {
+    expect(compassPoint(0)).toBe("N");
+    expect(compassPoint(45)).toBe("NE");
+    expect(compassPoint(90)).toBe("E");
+    expect(compassPoint(180)).toBe("S");
+    expect(compassPoint(285.4)).toBe("WNW");
+    expect(compassPoint(359)).toBe("N");
+    expect(formatReadingLabel(0, 45.2)).toBe("1) 45.2° NE");
+    expect(formatReadingLabel(2, 285.4)).toBe("3) 285.4° WNW");
   });
 
   it("측정값을 선택한 눈금 단위로 반올림하고 360도 경계를 넘기지 않는다", () => {

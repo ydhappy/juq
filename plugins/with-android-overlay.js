@@ -1,3 +1,4 @@
+const { execFileSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -25,6 +26,17 @@ const PERMISSIONS = [
 
 const KOTLIN_DIR = path.join(__dirname, "android-overlay", "kotlin");
 const KOTLIN_FILES = ["OverlayView.kt", "OverlayService.kt", "OverlayModule.kt", "OverlayPackage.kt"];
+
+// Release signing identity. The GitHub Actions workflow creates its own throwaway keystore
+// (.github/workflows/android-apk.yml) and passes it through JUQ_KEYSTORE_PATH, which always wins
+// over this one; the keystore below is what a plain local `expo prebuild && ./gradlew
+// assembleRelease` uses, so the app is signed as "yudami" either way the build is started.
+const RELEASE_KEYSTORE = {
+  fileName: "juq-release.jks",
+  storePassword: process.env.JUQ_KEYSTORE_PASSWORD || "juq360release",
+  keyAlias: process.env.JUQ_KEY_ALIAS || "juq",
+  distinguishedName: "CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR",
+};
 
 function androidPackage(config) {
   const pkg = config.android && config.android.package;
@@ -154,6 +166,51 @@ function withOverlayApplicationRegistration(config) {
   });
 }
 
+function withOverlayLocalKeystore(config) {
+  return withDangerousMod(config, [
+    "android",
+    (cfg) => {
+      const appDir = path.join(cfg.modRequest.platformProjectRoot, "app");
+      const target = path.join(appDir, RELEASE_KEYSTORE.fileName);
+      if (fs.existsSync(target)) return cfg;
+      try {
+        fs.mkdirSync(appDir, { recursive: true });
+        execFileSync(
+          "keytool",
+          [
+            "-genkeypair",
+            "-keystore",
+            target,
+            "-storetype",
+            "PKCS12",
+            "-alias",
+            RELEASE_KEYSTORE.keyAlias,
+            "-keyalg",
+            "RSA",
+            "-keysize",
+            "2048",
+            "-validity",
+            "10000",
+            "-storepass",
+            RELEASE_KEYSTORE.storePassword,
+            "-keypass",
+            RELEASE_KEYSTORE.storePassword,
+            "-dname",
+            RELEASE_KEYSTORE.distinguishedName,
+          ],
+          { stdio: "ignore" },
+        );
+      } catch (error) {
+        // Never fail prebuild over this: CI signs with its own keystore anyway.
+        console.warn(
+          `[with-android-overlay] 로컬 릴리스 키스토어를 만들지 못했습니다 (${error.message}).`,
+        );
+      }
+      return cfg;
+    },
+  ]);
+}
+
 function withOverlayReleaseSigning(config) {
   return withAppBuildGradle(config, (cfg) => {
     const language = cfg.modResults.language;
@@ -248,6 +305,7 @@ module.exports = function withAndroidOverlay(config) {
   config = withOverlaySources(config);
   config = withOverlayApplicationRegistration(config);
   config = withOverlayReleaseSigning(config);
+  config = withOverlayLocalKeystore(config);
   config = withOverlayGradleProperties(config);
   return config;
 };

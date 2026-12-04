@@ -10,27 +10,63 @@ import android.graphics.Typeface
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
-import android.view.ViewConfiguration
 import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 import kotlin.math.sin
 
 /**
  * Transparent 360 degree protractor drawn on top of other apps.
  *
- * - Short tap / long press: measure the bearing from the protractor centre and show a red heading line.
- * - One finger drag: move the overlay window.
- * - Two finger pinch: resize the overlay window.
+ * - Short tap / long press: measure the bearing from the protractor centre and keep it as one of up
+ *   to three readings (1 red, 2 blue, 3 green; a fourth measurement replaces slot 1 again).
+ * - One finger drag: move the overlay window. Movement is driven by raw screen coordinates so the
+ *   window follows the finger without the jitter that relative event.x/event.y produced.
+ * - Two finger pinch: resize the overlay window (window movement pauses while pinching).
  */
 class OverlayView(context: Context) : View(context) {
 
     interface Listener {
-        fun onMoveBy(dx: Float, dy: Float)
+        /** A single finger drag passed the touch threshold; rawX/rawY are absolute screen pixels. */
+        fun onDragStart(rawX: Float, rawY: Float)
+
+        /** Absolute screen position of the dragging finger. */
+        fun onDrag(rawX: Float, rawY: Float)
+
+        fun onDragEnd()
+
         fun onScaleRequested(sizePx: Int)
+
         fun onMeasured(angle: Float)
+
+        fun onReadingsChanged(angles: FloatArray)
+    }
+
+    companion object {
+        const val MAX_READINGS = 3
+
+        val READING_COLORS = intArrayOf(
+            Color.parseColor("#FF4D4F"),
+            Color.parseColor("#2E7CF6"),
+            Color.parseColor("#22C55E"),
+        )
+
+        fun formatLabel(index: Int, angle: Float): String =
+            String.format(Locale.US, "%d) %.1f° %s", index + 1, angle, compassPoint(angle))
+
+        fun compassPoint(angle: Float): String {
+            val points = arrayOf(
+                "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
+                "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
+            )
+            val normalized = ((angle % 360f) + 360f) % 360f
+            val index = (((normalized + 11.25f) / 22.5f).toInt()) % 16
+            return points[index]
+        }
     }
 
     var listener: Listener? = null
@@ -49,28 +85,33 @@ class OverlayView(context: Context) : View(context) {
 
     private val density = resources.displayMetrics.density
     private val scaledDensity = resources.displayMetrics.scaledDensity
-    private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private val dragThreshold = 10f * density
 
-    private var measuredAngle = 0f
-    private var hasMeasurement = false
-    private var downX = 0f
-    private var downY = 0f
+    /** Slot 0 = 1st reading (red), 1 = 2nd (blue), 2 = 3rd (green). */
+    private val readings = arrayOfNulls<Float>(MAX_READINGS)
+    private var nextSlot = 0
+
+    private var downRawX = 0f
+    private var downRawY = 0f
     private var lastX = 0f
     private var lastY = 0f
     private var dragging = false
     private var pinching = false
+    private var suppressDrag = false
 
     private val scaleDetector = ScaleGestureDetector(
         context,
         object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
             override fun onScaleBegin(detector: ScaleGestureDetector): Boolean {
                 pinching = true
+                suppressDrag = true
+                endDrag()
                 removeCallbacks(longPressRunnable)
                 return true
             }
 
             override fun onScale(detector: ScaleGestureDetector): Boolean {
-                val target = (width * detector.scaleFactor).toInt()
+                val target = (width * detector.scaleFactor).roundToInt()
                 listener?.onScaleRequested(target)
                 return true
             }
@@ -82,7 +123,7 @@ class OverlayView(context: Context) : View(context) {
     )
 
     private val longPressRunnable = Runnable {
-        if (!dragging && !pinching) {
+        if (!dragging && !pinching && !suppressDrag) {
             measureAt(lastX, lastY)
         }
     }
@@ -102,22 +143,21 @@ class OverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
     private val badgeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        textAlign = Paint.Align.CENTER
+        textAlign = Paint.Align.LEFT
         typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
-        color = Color.parseColor("#F7FAFC")
+    }
+    private val badgeDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
     }
     private val headingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeCap = Paint.Cap.ROUND
-        color = Color.parseColor("#FF4D4F")
     }
     private val headingDotPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#FF4D4F")
     }
     private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        color = Color.argb(120, 255, 77, 79)
     }
     private val sectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -126,7 +166,6 @@ class OverlayView(context: Context) : View(context) {
     }
     private val centrePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.FILL
-        color = Color.parseColor("#F7FAFC")
     }
 
     init {
@@ -145,6 +184,31 @@ class OverlayView(context: Context) : View(context) {
         setMeasuredDimension(size, size)
     }
 
+    // ---------------------------------------------------------------- readings
+
+    fun activeReadings(): FloatArray {
+        val values = ArrayList<Float>(MAX_READINGS)
+        readings.forEach { value -> if (value != null) values.add(value) }
+        return values.toFloatArray()
+    }
+
+    fun clearReadings() {
+        for (index in readings.indices) readings[index] = null
+        nextSlot = 0
+        invalidate()
+        listener?.onReadingsChanged(activeReadings())
+    }
+
+    private fun addReading(angle: Float) {
+        readings[nextSlot] = angle
+        nextSlot = (nextSlot + 1) % MAX_READINGS
+        invalidate()
+        listener?.onMeasured(angle)
+        listener?.onReadingsChanged(activeReadings())
+    }
+
+    // ---------------------------------------------------------------- drawing
+
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
         val cx = width / 2f
@@ -158,9 +222,8 @@ class OverlayView(context: Context) : View(context) {
         }
         drawTicks(canvas, cx, cy, radius)
         drawCentre(canvas, cx, cy)
-        if (hasMeasurement) {
-            drawHeading(canvas, cx, cy, radius)
-        }
+        drawSweep(canvas, cx, cy, radius)
+        drawHeadings(canvas, cx, cy, radius)
         drawBadge(canvas, cx)
     }
 
@@ -250,66 +313,117 @@ class OverlayView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, dp(1.6f), centrePaint)
     }
 
-    private fun drawHeading(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val radians = Math.toRadians(measuredAngle.toDouble())
-        val sinValue = sin(radians).toFloat()
-        val cosValue = cos(radians).toFloat()
-        val endX = cx + radius * 0.94f * sinValue
-        val endY = cy - radius * 0.94f * cosValue
-
-        headingPaint.strokeWidth = dp(7f)
-        headingPaint.color = Color.argb(90, 13, 27, 42)
-        canvas.drawLine(cx, cy, endX, endY, headingPaint)
-
-        headingPaint.strokeWidth = dp(3f)
-        headingPaint.color = Color.parseColor("#FF4D4F")
-        canvas.drawLine(cx, cy, endX, endY, headingPaint)
-
-        headingDotPaint.color = Color.parseColor("#FF4D4F")
-        canvas.drawCircle(endX, endY, dp(5.5f), headingDotPaint)
-        headingDotPaint.color = Color.parseColor("#F7FAFC")
-        canvas.drawCircle(endX, endY, dp(2.2f), headingDotPaint)
-
+    /** Only the newest reading gets the wide sweep arc so three readings stay readable. */
+    private fun drawSweep(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        val newestIndex = readings.indices.lastOrNull { readings[it] != null } ?: return
+        val angle = readings[newestIndex] ?: return
+        val color = READING_COLORS[newestIndex]
         sweepPaint.strokeWidth = dp(2f)
+        sweepPaint.color = Color.argb(110, Color.red(color), Color.green(color), Color.blue(color))
         val sweepRect = RectF(cx - radius * 0.35f, cy - radius * 0.35f, cx + radius * 0.35f, cy + radius * 0.35f)
-        canvas.drawArc(sweepRect, -90f, measuredAngle, false, sweepPaint)
+        canvas.drawArc(sweepRect, -90f, angle, false, sweepPaint)
+    }
+
+    private fun drawHeadings(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        readings.forEachIndexed { index, value ->
+            val angle = value ?: return@forEachIndexed
+            val color = READING_COLORS[index]
+            val radians = Math.toRadians(angle.toDouble())
+            val sinValue = sin(radians).toFloat()
+            val cosValue = cos(radians).toFloat()
+            val endX = cx + radius * 0.94f * sinValue
+            val endY = cy - radius * 0.94f * cosValue
+
+            headingPaint.strokeWidth = dp(7f)
+            headingPaint.color = Color.argb(85, 13, 27, 42)
+            canvas.drawLine(cx, cy, endX, endY, headingPaint)
+
+            headingPaint.strokeWidth = dp(3f)
+            headingPaint.color = color
+            canvas.drawLine(cx, cy, endX, endY, headingPaint)
+
+            headingDotPaint.color = color
+            canvas.drawCircle(endX, endY, dp(5.5f), headingDotPaint)
+            headingDotPaint.color = Color.parseColor("#F7FAFC")
+            canvas.drawCircle(endX, endY, dp(2.2f), headingDotPaint)
+
+            val labelX = cx + radius * 0.72f * sinValue
+            val labelY = cy - radius * 0.72f * cosValue
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = sp(11f)
+            textPaint.color = color
+            canvas.drawText("${index + 1}", labelX, labelY + textPaint.textSize / 3f, textPaint)
+            textPaint.textAlign = Paint.Align.CENTER
+        }
     }
 
     private fun drawBadge(canvas: Canvas, cx: Float) {
-        val label = String.format(Locale.US, "%.1f°  %s", measuredAngle, compassPoint(measuredAngle))
-        badgeTextPaint.textSize = sp(13f)
-        val textWidth = badgeTextPaint.measureText(label)
-        val badgeWidth = min(width.toFloat() - dp(4f), textWidth + dp(26f))
-        val badgeHeight = dp(30f)
+        val active = activeReadings()
+        badgeTextPaint.textSize = sp(if (active.size >= 3) 11.5f else 12.5f)
+        val lineHeight = badgeTextPaint.textSize * 1.42f
+        val dotRadius = badgeTextPaint.textSize * 0.22f
+
+        if (active.isEmpty()) {
+            val label = "터치해 각도 측정"
+            badgeTextPaint.textAlign = Paint.Align.CENTER
+            badgeTextPaint.color = Color.argb(235, 247, 250, 252)
+            val textWidth = badgeTextPaint.measureText(label)
+            val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dp(24f))
+            val badgeHeight = dp(26f)
+            val top = dp(2f)
+            val rect = RectF(cx - badgeWidth / 2f, top, cx + badgeWidth / 2f, top + badgeHeight)
+            badgePaint.color = when {
+                locked -> Color.argb(205, 90, 70, 20)
+                else -> Color.argb(200, 13, 27, 42)
+            }
+            canvas.drawRoundRect(rect, badgeHeight / 2f, badgeHeight / 2f, badgePaint)
+            canvas.drawText(label, cx, rect.centerY() + badgeTextPaint.textSize / 2.9f, badgeTextPaint)
+            badgeTextPaint.textAlign = Paint.Align.LEFT
+            return
+        }
+
+        val labels = ArrayList<String>(active.size)
+        readings.forEachIndexed { index, value ->
+            if (value != null) labels.add(formatLabel(index, value))
+        }
+
+        var textWidth = 0f
+        labels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
+        val padding = dp(9f)
+        val dotSpace = dotRadius * 2f + dp(5f)
+        val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dotSpace + padding * 2f)
+        val badgeHeight = lineHeight * labels.size + dp(8f)
         val top = dp(2f)
         val rect = RectF(cx - badgeWidth / 2f, top, cx + badgeWidth / 2f, top + badgeHeight)
 
-        badgePaint.color = when {
-            hasMeasurement -> Color.argb(225, 200, 62, 55)
-            locked -> Color.argb(205, 90, 70, 20)
-            else -> Color.argb(215, 13, 27, 42)
-        }
-        canvas.drawRoundRect(rect, badgeHeight / 2f, badgeHeight / 2f, badgePaint)
+        badgePaint.color = Color.argb(232, 13, 27, 42)
+        canvas.drawRoundRect(rect, dp(11f), dp(11f), badgePaint)
 
-        val baseline = rect.centerY() + badgeTextPaint.textSize / 2.9f
-        canvas.drawText(label, cx, baseline, badgeTextPaint)
+        var slot = 0
+        readings.forEachIndexed { index, value ->
+            if (value == null) return@forEachIndexed
+            val centerY = top + dp(4f) + lineHeight * slot + lineHeight / 2f
+            badgeDotPaint.color = READING_COLORS[index]
+            canvas.drawCircle(rect.left + padding + dotRadius, centerY, dotRadius, badgeDotPaint)
+            badgeTextPaint.color = Color.parseColor("#F7FAFC")
+            canvas.drawText(
+                labels[slot],
+                rect.left + padding + dotSpace,
+                centerY + badgeTextPaint.textSize / 2.9f,
+                badgeTextPaint,
+            )
+            slot += 1
+        }
 
         if (locked) {
-            textPaint.textSize = sp(9f)
+            textPaint.textAlign = Paint.Align.CENTER
+            textPaint.textSize = sp(8.5f)
             textPaint.color = Color.argb(235, 255, 184, 77)
-            canvas.drawText("잠금", cx + badgeWidth / 2f - dp(15f), rect.centerY() - dp(1f), textPaint)
+            canvas.drawText("잠금", cx, rect.bottom + sp(10f), textPaint)
         }
     }
 
-    private fun compassPoint(angle: Float): String {
-        val points = arrayOf(
-            "N", "NNE", "NE", "ENE", "E", "ESE", "SE", "SSE",
-            "S", "SSW", "SW", "WSW", "W", "WNW", "NW", "NNW",
-        )
-        val normalized = ((angle % 360f) + 360f) % 360f
-        val index = (((normalized + 11.25f) / 22.5f).toInt()) % 16
-        return points[index]
-    }
+    // ---------------------------------------------------------------- touch
 
     private fun measureAt(x: Float, y: Float) {
         val cx = width / 2f
@@ -317,24 +431,32 @@ class OverlayView(context: Context) : View(context) {
         val radians = atan2(x - cx, cy - y)
         var degrees = Math.toDegrees(radians.toDouble()).toFloat()
         degrees = ((degrees % 360f) + 360f) % 360f
-        measuredAngle = degrees
-        hasMeasurement = true
-        invalidate()
-        listener?.onMeasured(degrees)
+        addReading(degrees)
+    }
+
+    private fun endDrag() {
+        if (dragging) {
+            dragging = false
+            listener?.onDragEnd()
+        }
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
         scaleDetector.onTouchEvent(event)
         if (pinching || event.pointerCount > 1) {
+            suppressDrag = true
+            removeCallbacks(longPressRunnable)
+            endDrag()
             return true
         }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                downX = event.x
-                downY = event.y
+                downRawX = event.rawX
+                downRawY = event.rawY
                 lastX = event.x
                 lastY = event.y
                 dragging = false
+                suppressDrag = false
                 isPressed = true
                 removeCallbacks(longPressRunnable)
                 postDelayed(longPressRunnable, 420L)
@@ -342,16 +464,22 @@ class OverlayView(context: Context) : View(context) {
             }
 
             MotionEvent.ACTION_MOVE -> {
-                val dx = event.x - lastX
-                val dy = event.y - lastY
-                if (!dragging && hypot(event.x - downX, event.y - downY) > touchSlop) {
-                    dragging = true
-                    removeCallbacks(longPressRunnable)
+                if (suppressDrag) return true
+                if (!dragging) {
+                    // Absolute screen distance: the window never moves before the threshold, so the
+                    // measurement never fights the drag and small finger tremors are ignored.
+                    val travel = hypot(event.rawX - downRawX, event.rawY - downRawY)
+                    if (travel > dragThreshold) {
+                        dragging = true
+                        removeCallbacks(longPressRunnable)
+                        listener?.onDragStart(downRawX, downRawY)
+                    } else {
+                        lastX = event.x
+                        lastY = event.y
+                    }
                 }
                 if (dragging) {
-                    listener?.onMoveBy(dx, dy)
-                    lastX = event.x
-                    lastY = event.y
+                    listener?.onDrag(event.rawX, event.rawY)
                 }
                 return true
             }
@@ -359,10 +487,12 @@ class OverlayView(context: Context) : View(context) {
             MotionEvent.ACTION_UP -> {
                 removeCallbacks(longPressRunnable)
                 isPressed = false
-                if (!dragging && !pinching) {
+                val wasDragging = dragging
+                endDrag()
+                if (!wasDragging && !pinching && !suppressDrag) {
                     measureAt(event.x, event.y)
                 }
-                dragging = false
+                suppressDrag = false
                 performClick()
                 return true
             }
@@ -370,7 +500,7 @@ class OverlayView(context: Context) : View(context) {
             MotionEvent.ACTION_CANCEL -> {
                 removeCallbacks(longPressRunnable)
                 isPressed = false
-                dragging = false
+                endDrag()
                 return true
             }
         }

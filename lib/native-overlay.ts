@@ -8,6 +8,8 @@ export type OverlayState = {
   running: boolean;
   locked: boolean;
   sectors: boolean;
+  /** Angles currently pinned in the system overlay, oldest slot first. */
+  angles: number[];
 };
 
 type NativeOverlayPayload = {
@@ -15,6 +17,8 @@ type NativeOverlayPayload = {
   locked?: boolean;
   sectors?: boolean;
   permission?: boolean;
+  /** "45.2|165.0" — active readings joined by a pipe. */
+  angles?: string;
 };
 
 type NativeOverlayModule = {
@@ -25,7 +29,16 @@ type NativeOverlayModule = {
   isRunning: () => Promise<NativeOverlayPayload>;
   setLocked?: (locked: boolean) => Promise<boolean>;
   setSectors?: (enabled: boolean) => Promise<boolean>;
+  clearAngles?: () => Promise<boolean>;
 };
+
+function parseAngles(raw: unknown): number[] {
+  if (typeof raw !== "string" || raw.length === 0) return [];
+  return raw
+    .split("|")
+    .map((value) => Number.parseFloat(value))
+    .filter((value) => Number.isFinite(value));
+}
 
 const nativeOverlay = NativeModules.OverlayModule as NativeOverlayModule | undefined;
 
@@ -38,6 +51,7 @@ export const IDLE_OVERLAY_STATE: OverlayState = {
   running: false,
   locked: false,
   sectors: false,
+  angles: [],
 };
 
 function supportedIdle(): OverlayState {
@@ -57,6 +71,7 @@ export async function getOverlayState(): Promise<OverlayState> {
       running: Boolean(running?.running),
       locked: Boolean(running?.locked),
       sectors: Boolean(running?.sectors),
+      angles: parseAngles(running?.angles),
     };
   } catch {
     return supportedIdle();
@@ -109,7 +124,16 @@ export async function setSystemOverlaySectors(enabled: boolean): Promise<boolean
   }
 }
 
-/** Subscribes to lock / sector / running changes pushed by the Android service. */
+export async function clearSystemOverlayAngles(): Promise<boolean> {
+  if (!nativeOverlay?.clearAngles) return false;
+  try {
+    return await nativeOverlay.clearAngles();
+  } catch {
+    return false;
+  }
+}
+
+/** Subscribes to lock / sector / running / reading changes pushed by the Android service. */
 export function subscribeOverlayState(
   listener: (state: Partial<OverlayState>) => void,
 ): EventSubscription | null {
@@ -122,6 +146,7 @@ export function subscribeOverlayState(
       if (typeof payload?.running === "boolean") next.running = payload.running;
       if (typeof payload?.locked === "boolean") next.locked = payload.locked;
       if (typeof payload?.sectors === "boolean") next.sectors = payload.sectors;
+      if (typeof payload?.angles === "string") next.angles = parseAngles(payload.angles);
       listener(next);
     });
   } catch {

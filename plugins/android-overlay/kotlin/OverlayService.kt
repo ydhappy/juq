@@ -21,13 +21,17 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.roundToInt
 
 /**
  * Foreground service that owns the system overlay windows of the Juq 360 protractor.
  *
  * The protractor itself is one TYPE_APPLICATION_OVERLAY window. A second, small window holds the
- * floating control chips (lock / sectors / close). Locking the protractor adds FLAG_NOT_TOUCHABLE
- * to its window so the map app underneath receives every touch.
+ * floating control chips (lock / sectors / clear / close). Locking the protractor adds
+ * FLAG_NOT_TOUCHABLE to its window so the map app underneath receives every touch.
+ *
+ * Dragging is computed from absolute screen coordinates (event.rawX/rawY) against the window
+ * position captured when the drag started, so the window does not shake while it moves.
  */
 class OverlayService : Service(), OverlayView.Listener {
 
@@ -36,6 +40,7 @@ class OverlayService : Service(), OverlayView.Listener {
         const val ACTION_STOP = "app.juq.overlay.STOP"
         const val ACTION_TOGGLE_LOCK = "app.juq.overlay.TOGGLE_LOCK"
         const val ACTION_TOGGLE_SECTORS = "app.juq.overlay.TOGGLE_SECTORS"
+        const val ACTION_CLEAR_ANGLES = "app.juq.overlay.CLEAR_ANGLES"
 
         const val CHANNEL_ID = "juq_overlay_channel"
         const val NOTIFICATION_ID = 4201
@@ -46,6 +51,11 @@ class OverlayService : Service(), OverlayView.Listener {
 
         @Volatile
         var isLocked: Boolean = false
+            private set
+
+        /** Active readings as "45.2|165.0", empty when nothing is measured. */
+        @Volatile
+        var activeReadings: String = ""
             private set
     }
 
@@ -59,11 +69,18 @@ class OverlayService : Service(), OverlayView.Listener {
     private var chipsParams: WindowManager.LayoutParams? = null
     private var lockChip: TextView? = null
     private var sectorChip: TextView? = null
+    private var clearChip: TextView? = null
 
     private var sizePx: Int = 0
     private var screenWidth: Int = 0
     private var screenHeight: Int = 0
     private var showSectors: Boolean = false
+
+    // Drag bookkeeping: window origin and finger origin captured at drag start.
+    private var dragStartWinX: Int = 0
+    private var dragStartWinY: Int = 0
+    private var dragStartRawX: Float = 0f
+    private var dragStartRawY: Float = 0f
 
     private val density: Float
         get() = resources.displayMetrics.density
@@ -93,6 +110,7 @@ class OverlayService : Service(), OverlayView.Listener {
 
             ACTION_TOGGLE_LOCK -> toggleLock()
             ACTION_TOGGLE_SECTORS -> toggleSectors()
+            ACTION_CLEAR_ANGLES -> clearReadings()
             else -> if (protractorView == null) showOverlay()
         }
         return START_NOT_STICKY
@@ -108,6 +126,7 @@ class OverlayService : Service(), OverlayView.Listener {
 
     override fun onDestroy() {
         isRunning = false
+        activeReadings = ""
         protractorView?.let { view ->
             try {
                 windowManager.removeView(view)
@@ -177,17 +196,19 @@ class OverlayService : Service(), OverlayView.Listener {
         val brand = TextView(this).apply {
             text = "Juq 360"
             setTextColor(Color.parseColor("#FFB84D"))
-            textSize = 11f
+            textSize = 10.5f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(8f), dp(2f), dp(6f), dp(2f))
+            setPadding(dp(6f), dp(2f), dp(4f), dp(2f))
         }
         lockChip = makeChip("잠금") { toggleLock() }
         sectorChip = makeChip("120°") { toggleSectors() }
+        clearChip = makeChip("지우기") { clearReadings() }
         val closeChip = makeChip("닫기") { sendAction(ACTION_STOP) }
 
         container.addView(brand)
         container.addView(lockChip)
         container.addView(sectorChip)
+        container.addView(clearChip)
         container.addView(closeChip)
 
         val params = WindowManager.LayoutParams(
@@ -210,10 +231,10 @@ class OverlayService : Service(), OverlayView.Listener {
     private fun makeChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
         setTextColor(Color.parseColor("#0D1B2A"))
-        textSize = 12f
+        textSize = 11.5f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        setPadding(dp(11f), dp(7f), dp(11f), dp(7f))
+        setPadding(dp(9f), dp(7f), dp(9f), dp(7f))
         background = GradientDrawable().apply {
             cornerRadius = dp(14f).toFloat()
             setColor(Color.argb(240, 247, 250, 252))
@@ -230,6 +251,9 @@ class OverlayService : Service(), OverlayView.Listener {
         lockChip?.setTextColor(if (isLocked) Color.parseColor("#9C6100") else Color.parseColor("#0D1B2A"))
         sectorChip?.setTextColor(if (showSectors) Color.parseColor("#075B73") else Color.parseColor("#0D1B2A"))
         sectorChip?.text = if (showSectors) "120° 켜짐" else "120°"
+        val count = activeReadings.split('|').count { it.isNotBlank() }
+        clearChip?.text = if (count > 0) "지우기 $count" else "지우기"
+        clearChip?.setTextColor(if (count > 0) Color.parseColor("#C83E37") else Color.parseColor("#60727E"))
     }
 
     private fun refreshScreenSize() {
@@ -253,7 +277,7 @@ class OverlayService : Service(), OverlayView.Listener {
 
     // ---------------------------------------------------------------- controls
 
-    private fun toggleLock() {
+    fun toggleLock() {
         isLocked = !isLocked
         val view = protractorView
         val params = protractorParams
@@ -274,9 +298,16 @@ class OverlayService : Service(), OverlayView.Listener {
         notifyState()
     }
 
-    private fun toggleSectors() {
+    fun toggleSectors() {
         showSectors = !showSectors
         protractorView?.showSectors = showSectors
+        updateChips()
+        notifyState()
+    }
+
+    fun clearReadings() {
+        protractorView?.clearReadings()
+        activeReadings = ""
         updateChips()
         notifyState()
     }
@@ -303,21 +334,40 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun notifyState() {
-        OverlayModule.emitState(isRunning, isLocked, showSectors)
+        OverlayModule.emitState(isRunning, isLocked, showSectors, activeReadings)
     }
 
-    // ---------------------------------------------------------------- OverlayView.Listener
-
-    override fun onMoveBy(dx: Float, dy: Float) {
+    private fun applyWindowPosition(x: Int, y: Int) {
         val view = protractorView ?: return
         val params = protractorParams ?: return
         val margin = dp(4f)
-        params.x = (params.x + dx.toInt()).coerceIn(-margin, max(0, screenWidth - sizePx) + margin)
-        params.y = (params.y + dy.toInt()).coerceIn(0, max(0, screenHeight - sizePx) + margin)
+        params.x = x.coerceIn(-margin, max(0, screenWidth - sizePx) + margin)
+        params.y = y.coerceIn(0, max(0, screenHeight - sizePx) + margin)
         try {
             windowManager.updateViewLayout(view, params)
         } catch (_: Exception) {
         }
+    }
+
+    // ---------------------------------------------------------------- OverlayView.Listener
+
+    override fun onDragStart(rawX: Float, rawY: Float) {
+        val params = protractorParams ?: return
+        dragStartWinX = params.x
+        dragStartWinY = params.y
+        dragStartRawX = rawX
+        dragStartRawY = rawY
+    }
+
+    override fun onDrag(rawX: Float, rawY: Float) {
+        // Absolute coordinates only: winX = startWinX + (rawX - startRawX).
+        val nextX = dragStartWinX + (rawX - dragStartRawX).roundToInt()
+        val nextY = dragStartWinY + (rawY - dragStartRawY).roundToInt()
+        applyWindowPosition(nextX, nextY)
+    }
+
+    override fun onDragEnd() {
+        // Position is already applied on every move; nothing to commit.
     }
 
     override fun onScaleRequested(sizePx: Int) {
@@ -345,6 +395,12 @@ class OverlayService : Service(), OverlayView.Listener {
 
     override fun onMeasured(angle: Float) {
         // The badge inside the view shows the value; the service keeps no extra state for it.
+    }
+
+    override fun onReadingsChanged(angles: FloatArray) {
+        activeReadings = angles.joinToString("|") { String.format(java.util.Locale.US, "%.1f", it) }
+        updateChips()
+        notifyState()
     }
 
     // ---------------------------------------------------------------- foreground notification

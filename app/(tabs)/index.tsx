@@ -6,10 +6,11 @@ import { Alert, AppState, BackHandler, Modal, PanResponder, Platform, Pressable,
 import { captureRef } from "react-native-view-shot";
 
 import { AnnotationLayer, type Mark, type MarkKind } from "@/components/annotation-layer";
-import { ProtractorOverlay } from "@/components/protractor-overlay";
+import { ProtractorOverlay, READING_COLORS } from "@/components/protractor-overlay";
 import { ScreenContainer } from "@/components/screen-container";
 import {
   IDLE_OVERLAY_STATE,
+  clearSystemOverlayAngles,
   getOverlayState,
   isNativeOverlaySupported,
   requestOverlayPermission,
@@ -19,15 +20,18 @@ import {
   subscribeOverlayState,
   type OverlayState,
 } from "@/lib/native-overlay";
-import { clampNumber, scaleFromPinch, snapMeasuredAngle, workspacePointToAngle } from "@/lib/protractor-math";
+import { clampNumber, formatReadingLabel, scaleFromPinch, snapMeasuredAngle, workspacePointToAngle } from "@/lib/protractor-math";
 
 type Center = { x: number; y: number };
 type MenuMode = "tools" | "note" | null;
+type ReadingSlots = (number | null)[];
 
 const INK = "#0D1B2A";
 const PAPER = "#F7FAFC";
 const LONG_PRESS_MS = 430;
 const ANDROID_PACKAGE = "com.app.juq";
+const MAX_READINGS = 3;
+const EMPTY_SLOTS: ReadingSlots = [null, null, null];
 
 function touchDistance(touches: readonly { pageX: number; pageY: number }[]) {
   if (touches.length < 2) return 0;
@@ -37,10 +41,11 @@ function touchDistance(touches: readonly { pageX: number; pageY: number }[]) {
 
 export default function HomeScreen() {
   const { width, height } = useWindowDimensions();
-  const workspaceSize = Math.max(300, Math.min(width - 24, height - 262, 560));
+  const workspaceSize = Math.max(290, Math.min(width - 24, height - 300, 560));
   const [scale, setScale] = useState(0.92);
   const [center, setCenter] = useState<Center>({ x: workspaceSize / 2, y: workspaceSize / 2 });
-  const [selectedAngle, setSelectedAngle] = useState<number | null>(null);
+  const [angles, setAngles] = useState<ReadingSlots>(EMPTY_SLOTS);
+  const [latestAngle, setLatestAngle] = useState<number | null>(null);
   const [snapStep, setSnapStep] = useState(1);
   const [overlayVisible, setOverlayVisible] = useState(true);
   const [overlayLocked, setOverlayLocked] = useState(false);
@@ -61,8 +66,12 @@ export default function HomeScreen() {
   const didMove = useRef(false);
   const didPinch = useRef(false);
   const pinchStartDistance = useRef(0);
+  const nextReadingSlot = useRef(0);
+  const autoPermissionRequested = useRef(false);
+  const autoForegroundBusy = useRef(false);
   const workspaceRef = useRef<View>(null);
   const protractorSize = workspaceSize * scale;
+  const activeReadingCount = angles.filter((angle) => angle !== null).length;
   const centerForWorkspace = useMemo(
     () => ({
       x: clampNumber(center.x, protractorSize * 0.24, workspaceSize - protractorSize * 0.24),
@@ -75,6 +84,33 @@ export default function HomeScreen() {
     setSystemOverlay(await getOverlayState());
   }, []);
 
+  const pinAngle = useCallback((angle: number) => {
+    const slot = nextReadingSlot.current;
+    setAngles((current) => {
+      const next = [...current];
+      next[slot] = angle;
+      return next;
+    });
+    nextReadingSlot.current = (slot + 1) % MAX_READINGS;
+    setLatestAngle(angle);
+  }, []);
+
+  const clearAllAngles = useCallback(() => {
+    setAngles(EMPTY_SLOTS);
+    nextReadingSlot.current = 0;
+    setLatestAngle(null);
+  }, []);
+
+  const clearAngleSlot = useCallback((slot: number) => {
+    if (angles[slot] === null) return;
+    const next = [...angles];
+    next[slot] = null;
+    setAngles(next);
+    const remaining = next.filter((value): value is number => value !== null);
+    setLatestAngle(remaining.length > 0 ? remaining[remaining.length - 1] : null);
+    nextReadingSlot.current = 0;
+  }, [angles]);
+
   useEffect(() => {
     if (!isNativeOverlaySupported) return;
     void refreshSystemOverlay();
@@ -84,13 +120,9 @@ export default function HomeScreen() {
     const interval = setInterval(() => {
       void refreshSystemOverlay();
     }, 2500);
-    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active") void refreshSystemOverlay();
-    });
     return () => {
       subscription?.remove();
       clearInterval(interval);
-      appStateSubscription.remove();
     };
   }, [refreshSystemOverlay]);
 
@@ -99,6 +131,47 @@ export default function HomeScreen() {
     setOverlayPermissionFlowOpened(opened);
     await refreshSystemOverlay();
   }, [refreshSystemOverlay]);
+
+  /**
+   * Runs on launch and every time the app comes back to the foreground:
+   * - permission granted and overlay not running yet → start it right away
+   * - permission missing → open the Android "다른 앱 위에 표시" screen once, then keep an in-app button
+   */
+  const syncOverlayOnForeground = useCallback(async () => {
+    if (!isNativeOverlaySupported || autoForegroundBusy.current) return;
+    autoForegroundBusy.current = true;
+    try {
+      const state = await getOverlayState();
+      setSystemOverlay(state);
+      if (state.running) return;
+      if (state.permission) {
+        const started = await startSystemOverlay();
+        if (started) {
+          await new Promise<void>((resolve) => {
+            setTimeout(() => resolve(), 320);
+          });
+          setSystemOverlay(await getOverlayState());
+        }
+        return;
+      }
+      if (!autoPermissionRequested.current) {
+        autoPermissionRequested.current = true;
+        const opened = await requestOverlayPermission();
+        setOverlayPermissionFlowOpened(opened);
+      }
+    } finally {
+      autoForegroundBusy.current = false;
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeOverlaySupported) return;
+    void syncOverlayOnForeground();
+    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void syncOverlayOnForeground();
+    });
+    return () => appStateSubscription.remove();
+  }, [syncOverlayOnForeground]);
 
   const handleSystemOverlayToggle = useCallback(async () => {
     if (!isNativeOverlaySupported || systemOverlayBusy) return;
@@ -123,6 +196,11 @@ export default function HomeScreen() {
     }
   }, [handleSystemPermissionRequest, refreshSystemOverlay, systemOverlay.permission, systemOverlay.running, systemOverlayBusy]);
 
+  const handleClearSystemAngles = useCallback(async () => {
+    await clearSystemOverlayAngles();
+    await refreshSystemOverlay();
+  }, [refreshSystemOverlay]);
+
   const toggleOverlayLock = useCallback(async () => {
     const nextLocked = !overlayLocked;
     setOverlayLocked(nextLocked);
@@ -142,8 +220,8 @@ export default function HomeScreen() {
 
   const measureAtWorkspacePoint = useCallback((x: number, y: number) => {
     if (!overlayVisible) return;
-    setSelectedAngle(snapMeasuredAngle(workspacePointToAngle(x, y, centerForWorkspace.x, centerForWorkspace.y), snapStep));
-  }, [centerForWorkspace.x, centerForWorkspace.y, overlayVisible, snapStep]);
+    pinAngle(snapMeasuredAngle(workspacePointToAngle(x, y, centerForWorkspace.x, centerForWorkspace.y), snapStep));
+  }, [centerForWorkspace.x, centerForWorkspace.y, overlayVisible, pinAngle, snapStep]);
 
   const showMenuAt = useCallback((x: number, y: number) => {
     setMenuPoint({ x: clampNumber(x, 10, workspaceSize - 10), y: clampNumber(y, 10, workspaceSize - 10) });
@@ -244,7 +322,7 @@ export default function HomeScreen() {
     setCenter({ x: workspaceSize / 2, y: workspaceSize / 2 });
     setOverlayVisible(true);
     setOverlayLocked(false);
-    setSelectedAngle(null);
+    clearAllAngles();
     setMenuMode(null);
   };
 
@@ -253,7 +331,7 @@ export default function HomeScreen() {
     setScale(0.92);
     setOverlayVisible(true);
     setOverlayLocked(false);
-    setSelectedAngle(null);
+    clearAllAngles();
     setMarks([]);
     setMenuMode(null);
   };
@@ -261,7 +339,7 @@ export default function HomeScreen() {
   const removeOverlay = () => {
     setOverlayVisible(false);
     setOverlayLocked(false);
-    setSelectedAngle(null);
+    clearAllAngles();
     setMenuMode(null);
   };
 
@@ -346,14 +424,35 @@ export default function HomeScreen() {
         <View style={styles.header}>
           <Text style={styles.brand}>Juq 360</Text>
           <Text style={styles.measureLabel}>측정 각도</Text>
-          <Text style={styles.measureValue}>{selectedAngle === null ? "—°" : `${Math.round(selectedAngle)}°`}</Text>
+          <Text style={styles.measureValue}>{latestAngle === null ? "—°" : `${latestAngle.toFixed(1)}°`}</Text>
+          {activeReadingCount > 0 ? (
+            <View style={styles.readingRow}>
+              <View style={styles.readingChips}>
+                {angles.map((angle, slot) => angle === null ? null : (
+                  <Pressable
+                    key={`reading-${slot}`}
+                    onPress={() => clearAngleSlot(slot)}
+                    style={({ pressed }) => [styles.readingChip, { borderColor: READING_COLORS[slot] }, pressed && styles.pressed]}
+                  >
+                    <View style={[styles.readingDot, { backgroundColor: READING_COLORS[slot] }]} />
+                    <Text style={[styles.readingChipText, { color: READING_COLORS[slot] }]}>{formatReadingLabel(slot, angle)}</Text>
+                  </Pressable>
+                ))}
+              </View>
+              <Pressable onPress={clearAllAngles} style={({ pressed }) => [styles.clearChip, pressed && styles.pressed]}>
+                <Text style={styles.clearChipText}>지우기</Text>
+              </Pressable>
+            </View>
+          ) : (
+            <Text style={styles.readingHint}>터치할 때마다 최대 3개까지 각도를 함께 표시합니다.</Text>
+          )}
           {overlayLocked ? <View style={styles.lockBadge}><Text style={styles.lockBadgeText}>오버레이 잠금</Text></View> : null}
-          {overlayPermissionFlowOpened ? <Text style={styles.permissionHint}>권한을 허용한 뒤 ‘켜기’를 눌러 지도 위에 각도기를 띄우세요.</Text> : null}
+          {overlayPermissionFlowOpened ? <Text style={styles.permissionHint}>권한을 허용한 뒤 앱으로 돌아오면 각도기가 자동으로 켜집니다.</Text> : null}
           {captureNotice ? <Text style={styles.captureHint}>{captureNotice}</Text> : null}
         </View>
 
         <View ref={workspaceRef} collapsable={false} {...workspacePanResponder.panHandlers} style={[styles.workspace, { width: workspaceSize, height: workspaceSize }]}>
-          {overlayVisible ? <ProtractorOverlay center={centerForWorkspace} size={protractorSize} selectedAngle={selectedAngle} /> : null}
+          {overlayVisible ? <ProtractorOverlay center={centerForWorkspace} size={protractorSize} angles={angles} /> : null}
           <AnnotationLayer marks={marks} />
         </View>
 
@@ -370,6 +469,11 @@ export default function HomeScreen() {
                   <Text style={styles.systemButtonText}>권한</Text>
                 </Pressable>
               ) : null}
+              {systemOverlay.running && systemOverlay.angles.length > 0 ? (
+                <Pressable onPress={() => void handleClearSystemAngles()} style={({ pressed }) => [styles.systemButton, pressed && styles.pressed]}>
+                  <Text style={styles.systemButtonText}>각도 지우기</Text>
+                </Pressable>
+              ) : null}
               <Pressable
                 disabled={systemOverlayBusy}
                 onPress={() => void handleSystemOverlayToggle()}
@@ -384,6 +488,7 @@ export default function HomeScreen() {
         </View>
 
         <Text style={styles.gestureHint}>{overlayVisible ? overlayLocked ? `잠금됨 · ${snapStep}° 스냅 측정 · 길게 터치해 해제` : `화면 어디든 터치: ${snapStep}° 스냅 · 드래그: 이동 · 두 손가락: 확대` : "오버레이가 삭제되었습니다. 길게 터치해 메뉴에서 표시하세요."}</Text>
+        <Text style={styles.credit}>제작자: yudami</Text>
       </View>
 
       <Modal visible={menuMode !== null} transparent animationType="fade" onRequestClose={() => setMenuMode(null)}>
@@ -404,6 +509,11 @@ export default function HomeScreen() {
                 <Text style={styles.menuSectionLabel}>측정 스냅</Text>
                 <View style={styles.menuRow}>
                   {[1, 5, 10].map((value) => <Pressable key={value} onPress={() => { setSnapStep(value); setMenuMode(null); }} style={({ pressed }) => [styles.menuAction, snapStep === value && styles.activeSnapAction, pressed && styles.pressed]}><Text style={[styles.menuActionText, snapStep === value && styles.activeSnapText]}>{value}°</Text></Pressable>)}
+                </View>
+                <Text style={styles.menuSectionLabel}>각도</Text>
+                <View style={styles.menuRow}>
+                  <Pressable disabled={activeReadingCount === 0} onPress={() => { clearAllAngles(); setMenuMode(null); }} style={({ pressed }) => [styles.menuAction, activeReadingCount === 0 && styles.disabledAction, pressed && styles.pressed]}><Text style={styles.menuActionText}>각도 지우기</Text></Pressable>
+                  <Pressable disabled={!systemOverlay.running} onPress={() => { setMenuMode(null); void handleClearSystemAngles(); }} style={({ pressed }) => [styles.menuAction, !systemOverlay.running && styles.disabledAction, pressed && styles.pressed]}><Text style={styles.menuActionText}>화면 각도 지우기</Text></Pressable>
                 </View>
                 <View style={styles.menuRow}>
                   <Pressable onPress={() => void saveCapture()} style={({ pressed }) => [styles.menuAction, pressed && styles.pressed]}><Text style={styles.menuActionText}>{isSavingCapture ? "저장 중" : "캡처"}</Text></Pressable>
@@ -444,7 +554,15 @@ const styles = StyleSheet.create({
   header: { width: "100%", alignItems: "center", paddingTop: 2 },
   brand: { color: "rgba(247,250,252,0.66)", fontSize: 13, fontWeight: "800", letterSpacing: 1.1 },
   measureLabel: { color: "rgba(247,250,252,0.68)", fontSize: 12, fontWeight: "700", marginTop: 7, letterSpacing: 0.6 },
-  measureValue: { color: PAPER, fontSize: 54, lineHeight: 61, fontWeight: "800", letterSpacing: -1.8 },
+  measureValue: { color: PAPER, fontSize: 46, lineHeight: 53, fontWeight: "800", letterSpacing: -1.6 },
+  readingRow: { flexDirection: "row", alignItems: "center", gap: 6, marginTop: 2, maxWidth: "100%" },
+  readingChips: { flexDirection: "row", flexWrap: "wrap", justifyContent: "center", gap: 4, flexShrink: 1 },
+  readingChip: { flexDirection: "row", alignItems: "center", gap: 4, borderWidth: 1, borderRadius: 8, backgroundColor: "rgba(247,250,252,0.10)", paddingHorizontal: 6, paddingVertical: 2.5 },
+  readingDot: { width: 5, height: 5, borderRadius: 3 },
+  readingChipText: { fontSize: 10, fontWeight: "800", letterSpacing: 0.2 },
+  readingHint: { color: "rgba(247,250,252,0.45)", fontSize: 9.5, fontWeight: "600", marginTop: 3, textAlign: "center" },
+  clearChip: { minHeight: 22, borderRadius: 7, borderWidth: 1, borderColor: "rgba(255,107,107,0.65)", backgroundColor: "rgba(255,107,107,0.14)", paddingHorizontal: 8, alignItems: "center", justifyContent: "center" },
+  clearChipText: { color: "#FF9B9B", fontSize: 10, fontWeight: "800" },
   lockBadge: { borderRadius: 9, backgroundColor: "rgba(255,159,28,0.20)", borderWidth: 1, borderColor: "rgba(255,159,28,0.72)", marginTop: 3, paddingHorizontal: 8, paddingVertical: 3 },
   lockBadgeText: { color: "#FFB84D", fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
   permissionHint: { color: "rgba(247,250,252,0.65)", fontSize: 9, lineHeight: 12, fontWeight: "600", marginTop: 3, textAlign: "center" },
@@ -464,6 +582,7 @@ const styles = StyleSheet.create({
   systemMenuActionText: { color: "#075B73", fontSize: 12, fontWeight: "800" },
   workspace: { position: "relative", overflow: "visible", backgroundColor: "transparent" },
   gestureHint: { color: "rgba(247,250,252,0.72)", fontSize: 10, lineHeight: 14, fontWeight: "700", textAlign: "center", paddingHorizontal: 12 },
+  credit: { color: "rgba(247,250,252,0.42)", fontSize: 9.5, fontWeight: "700", letterSpacing: 0.5, marginTop: 4 },
   modalBackdrop: { flex: 1, justifyContent: "flex-end", alignItems: "center", backgroundColor: "rgba(0,0,0,0.20)", paddingBottom: 28 },
   menuCard: { width: "76%", maxWidth: 280, borderRadius: 16, backgroundColor: "rgba(247,250,252,0.98)", padding: 10, shadowColor: "#000000", shadowOpacity: 0.22, shadowRadius: 12, shadowOffset: { width: 0, height: 5 }, elevation: 8 },
   menuTitle: { color: INK, fontSize: 14, fontWeight: "800", marginBottom: 8, textAlign: "center" },

@@ -1,5 +1,5 @@
 import { StyleSheet, View } from "react-native";
-import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
+import Svg, { Circle, G, Line, Text as SvgText } from "react-native-svg";
 
 import { wrapAngle } from "@/lib/protractor-math";
 
@@ -8,23 +8,24 @@ type Point = { x: number; y: number };
 interface ProtractorOverlayProps {
   center: Point;
   size: number;
-  selectedAngle: number | null;
+  /** Three slots in fixed order: 1 red, 2 blue, 3 green. `null` means the slot is empty. */
+  angles: (number | null)[];
 }
 
 const INK = "#F7FAFC";
-const ORANGE = "#FF9F1C";
+export const READING_COLORS = ["#FF4D4F", "#2E7CF6", "#22C55E"] as const;
 
 function pointAt(cx: number, cy: number, radius: number, angle: number) {
   const radians = (angle * Math.PI) / 180;
   return { x: cx + radius * Math.sin(radians), y: cy - radius * Math.cos(radians) };
 }
 
-export function ProtractorOverlay({ center, size, selectedAngle }: ProtractorOverlayProps) {
+export function ProtractorOverlay({ center, size, angles }: ProtractorOverlayProps) {
   const radius = size / 2;
   const centerRadius = Math.max(7, size * 0.035);
   const ticks = Array.from({ length: 72 }, (_, index) => index * 5);
   const labels = Array.from({ length: 12 }, (_, index) => index * 30);
-  const selectedPoint = selectedAngle === null ? null : pointAt(radius, radius, radius * 0.81, selectedAngle);
+  const slots = angles.slice(0, 3);
 
   return (
     <View pointerEvents="none" style={[styles.overlay, { left: center.x - radius, top: center.y - radius, width: size, height: size }]}>
@@ -45,8 +46,19 @@ export function ProtractorOverlay({ center, size, selectedAngle }: ProtractorOve
           const label = pointAt(radius, radius, radius * 0.57, direction.angle);
           return <SvgText key={direction.label} x={label.x} y={label.y + 3} fill="#00C2D1" fontSize={Math.max(8, size * 0.035)} fontWeight="800" textAnchor="middle">{direction.label}</SvgText>;
         })}
-        {selectedPoint ? <Line x1={radius} y1={radius} x2={selectedPoint.x} y2={selectedPoint.y} stroke={ORANGE} strokeWidth={3} strokeLinecap="round" /> : null}
-        {selectedPoint ? <Circle cx={selectedPoint.x} cy={selectedPoint.y} r={Math.max(5, size * 0.028)} fill={ORANGE} stroke="#FFFFFF" strokeWidth={1.6} /> : null}
+        {slots.map((angle, index) => {
+          if (angle === null) return null;
+          const color = READING_COLORS[index];
+          const end = pointAt(radius, radius, radius * 0.88, angle);
+          const number = pointAt(radius, radius, radius * 0.7, angle);
+          return (
+            <G key={`reading-${index}`}>
+              <Line x1={radius} y1={radius} x2={end.x} y2={end.y} stroke={color} strokeWidth={3} strokeLinecap="round" />
+              <SvgText x={number.x} y={number.y + 4} fill={color} fontSize={Math.max(10, size * 0.045)} fontWeight="800" textAnchor="middle">{index + 1}</SvgText>
+              <Circle cx={end.x} cy={end.y} r={Math.max(4, size * 0.024)} fill={color} stroke="#FFFFFF" strokeWidth={1.4} />
+            </G>
+          );
+        })}
         <Circle cx={radius} cy={radius} r={centerRadius} fill="transparent" stroke="rgba(247,250,252,0.88)" strokeWidth={1.3} />
       </Svg>
     </View>
