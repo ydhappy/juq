@@ -1,13 +1,24 @@
 import * as MediaLibrary from "expo-media-library";
 import * as IntentLauncher from "expo-intent-launcher";
 import { StatusBar } from "expo-status-bar";
-import { useCallback, useMemo, useRef, useState } from "react";
-import { Alert, BackHandler, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Alert, AppState, BackHandler, Modal, PanResponder, Platform, Pressable, StyleSheet, Text, TextInput, useWindowDimensions, View } from "react-native";
 import { captureRef } from "react-native-view-shot";
 
 import { AnnotationLayer, type Mark, type MarkKind } from "@/components/annotation-layer";
 import { ProtractorOverlay } from "@/components/protractor-overlay";
 import { ScreenContainer } from "@/components/screen-container";
+import {
+  IDLE_OVERLAY_STATE,
+  getOverlayState,
+  isNativeOverlaySupported,
+  requestOverlayPermission,
+  setSystemOverlayLocked,
+  startSystemOverlay,
+  stopSystemOverlay,
+  subscribeOverlayState,
+  type OverlayState,
+} from "@/lib/native-overlay";
 import { clampNumber, scaleFromPinch, snapMeasuredAngle, workspacePointToAngle } from "@/lib/protractor-math";
 
 type Center = { x: number; y: number };
@@ -26,7 +37,7 @@ function touchDistance(touches: readonly { pageX: number; pageY: number }[]) {
 
 export default function HomeScreen() {
   const { width, height } = useWindowDimensions();
-  const workspaceSize = Math.max(300, Math.min(width - 24, height - 218, 560));
+  const workspaceSize = Math.max(300, Math.min(width - 24, height - 262, 560));
   const [scale, setScale] = useState(0.92);
   const [center, setCenter] = useState<Center>({ x: workspaceSize / 2, y: workspaceSize / 2 });
   const [selectedAngle, setSelectedAngle] = useState<number | null>(null);
@@ -40,6 +51,8 @@ export default function HomeScreen() {
   const [isSavingCapture, setIsSavingCapture] = useState(false);
   const [captureNotice, setCaptureNotice] = useState<string | null>(null);
   const [overlayPermissionFlowOpened, setOverlayPermissionFlowOpened] = useState(false);
+  const [systemOverlay, setSystemOverlay] = useState<OverlayState>(() => ({ ...IDLE_OVERLAY_STATE, supported: isNativeOverlaySupported }));
+  const [systemOverlayBusy, setSystemOverlayBusy] = useState(false);
   const moveOrigin = useRef<Center>(center);
   const pinchOriginScale = useRef(scale);
   const gestureStart = useRef<Center>({ x: 0, y: 0 });
@@ -57,6 +70,68 @@ export default function HomeScreen() {
     }),
     [center, protractorSize, workspaceSize],
   );
+
+  const refreshSystemOverlay = useCallback(async () => {
+    setSystemOverlay(await getOverlayState());
+  }, []);
+
+  useEffect(() => {
+    if (!isNativeOverlaySupported) return;
+    void refreshSystemOverlay();
+    const subscription = subscribeOverlayState((partial) => {
+      setSystemOverlay((current) => ({ ...current, ...partial, supported: true }));
+    });
+    const interval = setInterval(() => {
+      void refreshSystemOverlay();
+    }, 2500);
+    const appStateSubscription = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active") void refreshSystemOverlay();
+    });
+    return () => {
+      subscription?.remove();
+      clearInterval(interval);
+      appStateSubscription.remove();
+    };
+  }, [refreshSystemOverlay]);
+
+  const handleSystemPermissionRequest = useCallback(async () => {
+    const opened = await requestOverlayPermission();
+    setOverlayPermissionFlowOpened(opened);
+    await refreshSystemOverlay();
+  }, [refreshSystemOverlay]);
+
+  const handleSystemOverlayToggle = useCallback(async () => {
+    if (!isNativeOverlaySupported || systemOverlayBusy) return;
+    setSystemOverlayBusy(true);
+    try {
+      if (systemOverlay.running) {
+        await stopSystemOverlay();
+      } else if (!systemOverlay.permission) {
+        await handleSystemPermissionRequest();
+      } else {
+        const started = await startSystemOverlay();
+        if (!started) {
+          Alert.alert("오버레이를 켤 수 없습니다", "Android 설정에서 Juq 360의 ‘다른 앱 위에 표시’ 권한을 허용한 뒤 다시 시도해 주세요.");
+        }
+        await new Promise<void>((resolve) => {
+          setTimeout(() => resolve(), 350);
+        });
+      }
+    } finally {
+      setSystemOverlayBusy(false);
+      await refreshSystemOverlay();
+    }
+  }, [handleSystemPermissionRequest, refreshSystemOverlay, systemOverlay.permission, systemOverlay.running, systemOverlayBusy]);
+
+  const toggleOverlayLock = useCallback(async () => {
+    const nextLocked = !overlayLocked;
+    setOverlayLocked(nextLocked);
+    setMenuMode(null);
+    if (systemOverlay.running) {
+      await setSystemOverlayLocked(nextLocked);
+      await refreshSystemOverlay();
+    }
+  }, [overlayLocked, refreshSystemOverlay, systemOverlay.running]);
 
   const clearLongPress = () => {
     if (longPressTimer.current) {
@@ -233,6 +308,10 @@ export default function HomeScreen() {
       Alert.alert("Android 전용 기능", "다른 앱 위 표시는 Android APK에서만 설정할 수 있습니다.");
       return;
     }
+    if (isNativeOverlaySupported) {
+      await handleSystemPermissionRequest();
+      return;
+    }
     try {
       await IntentLauncher.startActivityAsync(IntentLauncher.ActivityAction.MANAGE_OVERLAY_PERMISSION, {
         data: `package:${ANDROID_PACKAGE}`,
@@ -243,6 +322,23 @@ export default function HomeScreen() {
     }
   };
 
+  const systemStatusText = !systemOverlay.supported
+    ? "Android APK에서 사용 가능"
+    : !systemOverlay.permission
+      ? "다른 앱 위 표시 권한 필요"
+      : systemOverlay.running
+        ? systemOverlay.locked
+          ? "지도 위에 표시 중 · 잠금"
+          : "지도 위에 표시 중 · 측정 가능"
+        : "꺼짐 · 네이버지도·카카오맵 위에 띄우기";
+  const systemStatusColor = !systemOverlay.supported
+    ? "#7A8A99"
+    : !systemOverlay.permission
+      ? "#FFB84D"
+      : systemOverlay.running
+        ? "#22D3EE"
+        : "#7A8A99";
+
   return (
     <ScreenContainer edges={["top", "bottom", "left", "right"]} containerClassName="bg-background" safeAreaClassName="bg-background">
       <StatusBar style="light" />
@@ -252,13 +348,39 @@ export default function HomeScreen() {
           <Text style={styles.measureLabel}>측정 각도</Text>
           <Text style={styles.measureValue}>{selectedAngle === null ? "—°" : `${Math.round(selectedAngle)}°`}</Text>
           {overlayLocked ? <View style={styles.lockBadge}><Text style={styles.lockBadgeText}>오버레이 잠금</Text></View> : null}
-          {overlayPermissionFlowOpened ? <Text style={styles.permissionHint}>다른 앱 위 표시 권한을 설정한 뒤 APK에서 사용하세요.</Text> : null}
+          {overlayPermissionFlowOpened ? <Text style={styles.permissionHint}>권한을 허용한 뒤 ‘켜기’를 눌러 지도 위에 각도기를 띄우세요.</Text> : null}
           {captureNotice ? <Text style={styles.captureHint}>{captureNotice}</Text> : null}
         </View>
 
         <View ref={workspaceRef} collapsable={false} {...workspacePanResponder.panHandlers} style={[styles.workspace, { width: workspaceSize, height: workspaceSize }]}>
           {overlayVisible ? <ProtractorOverlay center={centerForWorkspace} size={protractorSize} selectedAngle={selectedAngle} /> : null}
           <AnnotationLayer marks={marks} />
+        </View>
+
+        <View style={styles.systemBar}>
+          <View style={[styles.systemDot, { backgroundColor: systemStatusColor }]} />
+          <View style={styles.systemTextWrap}>
+            <Text style={styles.systemTitle}>다른 앱 위 오버레이</Text>
+            <Text style={styles.systemStatus} numberOfLines={1}>{systemStatusText}</Text>
+          </View>
+          {systemOverlay.supported ? (
+            <>
+              {!systemOverlay.permission ? (
+                <Pressable onPress={() => void handleSystemPermissionRequest()} style={({ pressed }) => [styles.systemButton, pressed && styles.pressed]}>
+                  <Text style={styles.systemButtonText}>권한</Text>
+                </Pressable>
+              ) : null}
+              <Pressable
+                disabled={systemOverlayBusy}
+                onPress={() => void handleSystemOverlayToggle()}
+                style={({ pressed }) => [styles.systemButton, styles.systemPrimaryButton, systemOverlay.running && styles.systemStopButton, systemOverlayBusy && styles.disabledAction, pressed && styles.pressed]}
+              >
+                <Text style={styles.systemPrimaryText}>{systemOverlayBusy ? "…" : systemOverlay.running ? "끄기" : "켜기"}</Text>
+              </Pressable>
+            </>
+          ) : (
+            <Text style={styles.systemHint}>APK 전용</Text>
+          )}
         </View>
 
         <Text style={styles.gestureHint}>{overlayVisible ? overlayLocked ? `잠금됨 · ${snapStep}° 스냅 측정 · 길게 터치해 해제` : `화면 어디든 터치: ${snapStep}° 스냅 · 드래그: 이동 · 두 손가락: 확대` : "오버레이가 삭제되었습니다. 길게 터치해 메뉴에서 표시하세요."}</Text>
@@ -289,11 +411,14 @@ export default function HomeScreen() {
                   <Pressable onPress={overlayVisible ? removeOverlay : placeOverlayAtCenter} style={({ pressed }) => [styles.menuAction, styles.exitAction, pressed && styles.pressed]}><Text style={[styles.menuActionText, styles.exitActionText]}>{overlayVisible ? "삭제" : "표시"}</Text></Pressable>
                 </View>
                 <View style={styles.menuRow}>
-                  <Pressable onPress={() => { setOverlayLocked((current) => !current); setMenuMode(null); }} style={({ pressed }) => [styles.menuAction, overlayLocked && styles.lockAction, pressed && styles.pressed]}><Text style={[styles.menuActionText, overlayLocked && styles.lockActionText]}>{overlayLocked ? "잠금 해제" : "오버레이 잠금"}</Text></Pressable>
+                  <Pressable onPress={() => void toggleOverlayLock()} style={({ pressed }) => [styles.menuAction, overlayLocked && styles.lockAction, pressed && styles.pressed]}><Text style={[styles.menuActionText, overlayLocked && styles.lockActionText]}>{overlayLocked ? "잠금 해제" : "오버레이 잠금"}</Text></Pressable>
                   <Pressable onPress={resetWorkspace} style={({ pressed }) => [styles.menuAction, pressed && styles.pressed]}><Text style={styles.menuActionText}>전체 초기화</Text></Pressable>
                 </View>
                 <View style={styles.menuRow}>
                   <Pressable onPress={() => void openOverlayPermissionSettings()} style={({ pressed }) => [styles.menuAction, styles.permissionAction, pressed && styles.pressed]}><Text style={styles.permissionActionText}>다른 앱 위 표시 권한</Text></Pressable>
+                </View>
+                <View style={styles.menuRow}>
+                  <Pressable disabled={!systemOverlay.supported || systemOverlayBusy} onPress={() => { setMenuMode(null); void handleSystemOverlayToggle(); }} style={({ pressed }) => [styles.menuAction, styles.systemMenuAction, (!systemOverlay.supported || systemOverlayBusy) && styles.disabledAction, pressed && styles.pressed]}><Text style={styles.systemMenuActionText}>{systemOverlay.running ? "시스템 오버레이 끄기" : "시스템 오버레이 켜기"}</Text></Pressable>
                 </View>
                 <View style={styles.menuRow}>
                   <Pressable onPress={closeApp} style={({ pressed }) => [styles.menuAction, styles.exitAction, pressed && styles.pressed]}><Text style={[styles.menuActionText, styles.exitActionText]}>앱 끄기</Text></Pressable>
@@ -324,6 +449,19 @@ const styles = StyleSheet.create({
   lockBadgeText: { color: "#FFB84D", fontSize: 10, fontWeight: "800", letterSpacing: 0.5 },
   permissionHint: { color: "rgba(247,250,252,0.65)", fontSize: 9, lineHeight: 12, fontWeight: "600", marginTop: 3, textAlign: "center" },
   captureHint: { color: "#9CEFF5", fontSize: 10, lineHeight: 13, fontWeight: "700", marginTop: 3, textAlign: "center" },
+  systemBar: { flexDirection: "row", alignItems: "center", gap: 8, width: "100%", maxWidth: 420, borderRadius: 12, borderWidth: 1, borderColor: "rgba(132,191,208,0.35)", backgroundColor: "rgba(247,250,252,0.06)", paddingHorizontal: 10, paddingVertical: 6 },
+  systemDot: { width: 8, height: 8, borderRadius: 4 },
+  systemTextWrap: { flex: 1 },
+  systemTitle: { color: "rgba(247,250,252,0.92)", fontSize: 11, fontWeight: "800", letterSpacing: 0.2 },
+  systemStatus: { color: "rgba(247,250,252,0.62)", fontSize: 9.5, fontWeight: "600", marginTop: 1 },
+  systemHint: { color: "rgba(247,250,252,0.55)", fontSize: 9.5, fontWeight: "700" },
+  systemButton: { minHeight: 26, minWidth: 40, borderRadius: 8, borderWidth: 1, borderColor: "rgba(132,191,208,0.65)", backgroundColor: "rgba(234,248,252,0.12)", alignItems: "center", justifyContent: "center", paddingHorizontal: 8 },
+  systemButtonText: { color: "#B8ECF5", fontSize: 10.5, fontWeight: "800" },
+  systemPrimaryButton: { borderColor: "rgba(34,211,238,0.85)", backgroundColor: "rgba(34,211,238,0.22)" },
+  systemStopButton: { borderColor: "rgba(255,184,77,0.8)", backgroundColor: "rgba(255,184,77,0.18)" },
+  systemPrimaryText: { color: "#E6FBFF", fontSize: 10.5, fontWeight: "800" },
+  systemMenuAction: { borderColor: "#84BFD0", backgroundColor: "#EAF8FC" },
+  systemMenuActionText: { color: "#075B73", fontSize: 12, fontWeight: "800" },
   workspace: { position: "relative", overflow: "visible", backgroundColor: "transparent" },
   gestureHint: { color: "rgba(247,250,252,0.72)", fontSize: 10, lineHeight: 14, fontWeight: "700", textAlign: "center", paddingHorizontal: 12 },
   modalBackdrop: { flex: 1, justifyContent: "flex-end", alignItems: "center", backgroundColor: "rgba(0,0,0,0.20)", paddingBottom: 28 },

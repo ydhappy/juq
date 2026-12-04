@@ -102,6 +102,7 @@ const config: ExpoConfig = {
         },
       },
     ],
+    "./plugins/with-android-overlay",
   ],
   experiments: {
     typedRoutes: true,

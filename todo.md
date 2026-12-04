@@ -58,6 +58,12 @@
 - [x] 최신 Juq 전체 소스와 빌드 구성을 Windows 배포 패키지로 묶는다.
 - [x] 배포 패키지 구조와 APK 빌드 명령을 검증한다.
 - [ ] 연결된 Windows 폴더의 접근 권한과 대상 경로를 확인한다.
+- [x] Expo Config Plugin과 Kotlin으로 다른 앱 위 SYSTEM_ALERT_WINDOW 각도기 오버레이(뷰·서비스·RN 브리지)를 구현한다.
+- [x] 플로팅 칩(잠금/120°/닫기)과 잠금 시 FLAG_NOT_TOUCHABLE 터치 통과를 구현한다.
+- [x] Android 8+ 알림 채널과 specialUse 포그라운드 서비스를 등록한다.
+- [x] 앱 UI에 시스템 오버레이 권한 설정·켜기/끄기·상태 표시를 연결한다.
+- [x] EXPO_TOKEN 없이 GitHub Actions에서 서명된 릴리스 APK를 빌드하고 GitHub Release에 게시한다.
+- [x] 빌드 성공과 juq-360-release.apk 다운로드 링크를 확인한다.
 - [ ] Juq Windows 배포 패키지를 연결된 폴더에 배치한다.
 - [x] 배치된 설치·APK 빌드 실행 파일을 검증한다.
 - [x] Windows의 Node.js 22 LTS·pnpm 설치 상태와 설치 경로를 확인한다.

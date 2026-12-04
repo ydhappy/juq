@@ -28,6 +28,27 @@ Juq는 투명한 0~360도 각도기 오버레이, 짧은 터치 방향 측정, �
 | 정적 검사 | `pnpm lint` |
 | APK 빌드 | `pnpm apk:build` |
 
-## Android APK 빌드
+## Android APK 빌드 (GitHub Actions)
 
-`main` 브랜치에 푸시하거나 Actions 탭에서 **Build Android APK** 워크플로를 수동 실행하면 EAS의 `preview` 프로필로 APK 빌드를 요청합니다. GitHub Actions에서 빌드를 실행하려면 저장소 **Settings → Secrets and variables → Actions**에 Expo 계정에서 생성한 `EXPO_TOKEN`을 추가해야 합니다. 워크플로는 첫 실행에 EAS 프로젝트를 자동 연결한 뒤 APK 빌드를 요청합니다. 빌드가 완료되면 EAS 빌드 페이지에서 APK를 내려받을 수 있습니다.
+`main` 브랜치에 푸시하거나 Actions 탭에서 **Build Android APK** 워크플로를 수동 실행하면 GitHub Actions 러너에서 직접 APK를 빌드합니다. **EAS·`EXPO_TOKEN`은 필요하지 않습니다.**
+
+1. `actions/setup-java@v4`(JDK 17)와 `android-actions/setup-android@v3`로 빌드 환경을 준비합니다.
+2. `pnpm install --frozen-lockfile` 후 `npx expo prebuild --platform android --non-interactive`로 네이티브 프로젝트를 생성합니다. 이때 `plugins/with-android-overlay.js`가 오버레이 권한·서비스·Kotlin 소스를 자동으로 넣습니다.
+3. `./gradlew assembleRelease`로 JS가 번들된 릴리스 APK를 만들고, CI에서 `keytool`로 만든 릴리스 키로 `zipalign` + `apksigner` 서명을 합니다. (`secrets.JUQ_KEYSTORE_PASSWORD`가 있으면 그 값을, 없으면 기본 패스프레이즈를 사용합니다.)
+4. 서명된 `juq-360-release.apk`를 워크플로 아티팩트와 **GitHub Release**에 함께 업로드합니다.
+
+최신 APK 고정 다운로드 링크:
+
+```
+https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk
+```
+
+### 기기 설치와 사용
+
+1. APK를 내려받아 설치합니다. (Android 설정에서 ‘출처를 알 수 없는 앱’ 허용 필요)
+2. 앱의 `다른 앱 위 오버레이`에서 **권한**을 눌러 Android 설정의 **다른 앱 위에 표시**를 허용합니다.
+3. **켜기**를 누르면 네이버지도·카카오맵 등 다른 앱 위에 360° 각도기가 뜹니다.
+4. 플로팅 칩: `잠금`(터치를 지도로 통과) · `120°`(3섹터 가이드) · `닫기`.
+5. 각도기 위를 짧게 터치하거나 길게 누르면 중심 기준 방위각과 빨간 방향선이 표시되고, 드래그하면 이동, 두 손가락으로 확대·축소합니다.
+
+> 미서명 APK는 Android에서 설치가 거부되므로 워크플로는 항상 릴리스 키로 서명한 뒤 `apksigner verify`로 검증합니다.
