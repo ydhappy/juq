@@ -18,7 +18,7 @@ env:
   EXPO_NO_TELEMETRY: "1"
   EXPO_NO_GIT_STATUS: "1"
   CI: "1"
-    APK_NAME: angle360.apk
+  APK_NAME: angle360.apk
 
 jobs:
   build-apk:
