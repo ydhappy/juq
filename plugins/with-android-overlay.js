@@ -29,6 +29,7 @@ const KOTLIN_DIR = path.join(__dirname, "android-overlay", "kotlin");
 const KOTLIN_FILES = [
   "OverlayPrefs.kt",
   "OverlayView.kt",
+  "OverlayTip.kt",
   "OverlayService.kt",
   "OverlayModule.kt",
   "OverlayPackage.kt",

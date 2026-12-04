@@ -61,8 +61,9 @@ type NativeOverlayModule = {
   isRunning: () => Promise<NativeOverlayPayload>;
   setLocked?: (locked: boolean) => Promise<boolean>;
   clearAngles?: () => Promise<boolean>;
-  getSettings?: () => Promise<{ accentColor?: string; textScale?: number }>;
+  getSettings?: () => Promise<{ accentColor?: string; textScale?: number; tipsDismissed?: boolean }>;
   setSettings?: (accentColor: string, textScale: number) => Promise<boolean>;
+  showTips?: () => Promise<boolean>;
   moveTaskToBack?: () => Promise<boolean>;
   consumeLaunchMode?: () => Promise<string>;
 };
@@ -223,6 +224,20 @@ export async function setOverlaySettings(settings: OverlaySettings): Promise<boo
   if (!nativeOverlay?.setSettings) return false;
   try {
     return await nativeOverlay.setSettings(settings.accentColor, settings.textScale);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Settings screen "사용 팁 다시 보기": forgets "다시 보지 않기" and asks the running overlay to show
+ * the tip right away. Resolves true when the tip was put on screen, false when it will appear on
+ * the next overlay start instead.
+ */
+export async function showOverlayTips(): Promise<boolean> {
+  if (!nativeOverlay?.showTips) return false;
+  try {
+    return await nativeOverlay.showTips();
   } catch {
     return false;
   }

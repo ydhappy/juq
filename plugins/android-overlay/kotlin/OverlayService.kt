@@ -35,8 +35,12 @@ import kotlin.math.roundToInt
  * The protractor itself is one TYPE_APPLICATION_OVERLAY window. A second, small window holds the
  * floating control bar:
  *
- *   row 1: ⋮⋮ (drag the bar) · 360도
+ *   row 1: 360도
  *   row 2: 1 · 2 · 3 · 지우기 · 잠금 · ⚙️ · ✕
+ *
+ * v3.3: the bar is half transparent and the ⋮⋮ handle is gone — the whole bar drags the window with
+ * one finger, and every chip is a step bigger. A third window, [OverlayTipView], shows the use tips
+ * on the first run (until "다시 보지 않기" is ticked or the settings screen brings them back).
  *
  * `1` · `2` · `3` switch a reading slot on, make it the active slot, or switch it off when the same
  * slot is already active ([OverlayView.toggleSlot]). The whole bar is a drag handle: a press that
@@ -55,6 +59,9 @@ class OverlayService : Service(), OverlayView.Listener {
         const val ACTION_CLEAR_ANGLES = "app.juq.overlay.CLEAR_ANGLES"
         const val ACTION_SELECT_SLOT = "app.juq.overlay.SELECT_SLOT"
         const val ACTION_APPLY_SETTINGS = "app.juq.overlay.APPLY_SETTINGS"
+
+        /** Settings screen: show the 사용 팁 again, right away when the overlay is running. */
+        const val ACTION_SHOW_TIPS = "app.juq.overlay.SHOW_TIPS"
 
         /** Hide both windows while the settings screen is in front, keeping the service and readings. */
         const val ACTION_SUSPEND = "app.juq.overlay.SUSPEND"
@@ -118,8 +125,12 @@ class OverlayService : Service(), OverlayView.Listener {
     private var protractorParams: WindowManager.LayoutParams? = null
     private var chipsView: ControlBar? = null
     private var chipsParams: WindowManager.LayoutParams? = null
+    private var tipView: OverlayTipView? = null
+    private var tipParams: WindowManager.LayoutParams? = null
     private var protractorAttached: Boolean = false
     private var chipsAttached: Boolean = false
+    private var tipAttached: Boolean = false
+    private var tipOffered: Boolean = false
     private var lockChip: TextView? = null
     private var clearChip: TextView? = null
     private var brandChip: TextView? = null
@@ -181,6 +192,7 @@ class OverlayService : Service(), OverlayView.Listener {
             ACTION_SELECT_SLOT -> selectSlot(intent.getIntExtra(EXTRA_SLOT, -1))
             ACTION_APPLY_SETTINGS -> applySettings()
             ACTION_SUSPEND -> hideOverlayWindows()
+            ACTION_SHOW_TIPS -> showTipsNow()
             // ACTION_START (and a plain service start) shows or re-shows the windows, so returning
             // from the settings screen brings the overlay back with the saved colour and text size.
             else -> showOverlay()
@@ -193,6 +205,7 @@ class OverlayService : Service(), OverlayView.Listener {
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
         refreshScreenSize()
+        normalizeProtractorSize()
         clampProtractorPosition()
         clampChipsPosition()
     }
@@ -202,6 +215,7 @@ class OverlayService : Service(), OverlayView.Listener {
         isSuspended = false
         protractorAttached = false
         chipsAttached = false
+        hideTip(false)
         activeReadings = ""
         slotReadings = "_|_|_"
         activeSlotIndex = -1
@@ -256,8 +270,12 @@ class OverlayService : Service(), OverlayView.Listener {
             } catch (_: Exception) {
             }
         }
+        // The dial owns the three slots; push them into the chips so a window that came back from
+        // the settings screen shows exactly the angles that are still on it.
+        onReadingsChanged(protractor.slotValues(), protractor.activeSlot)
         updateChips()
         refreshNotification()
+        maybeShowTip()
     }
 
     /** Builds the dial window (not attached yet) and its starting position. */
@@ -297,6 +315,7 @@ class OverlayService : Service(), OverlayView.Listener {
      */
     private fun hideOverlayWindows() {
         isSuspended = true
+        hideTip(false)
         if (protractorAttached) {
             protractorView?.let { view ->
                 try {
@@ -319,38 +338,93 @@ class OverlayService : Service(), OverlayView.Listener {
         notifyState()
     }
 
+    // ---------------------------------------------------------------- first-run 사용 팁
+
+    /** Once per service run, and never again once "다시 보지 않기" is ticked. */
+    private fun maybeShowTip() {
+        if (tipOffered || tipAttached) return
+        if (OverlayPrefs.tipDismissed(this)) return
+        tipOffered = true
+        showTip()
+    }
+
+    /** Settings screen "사용 팁 다시 보기": forget the dismissal and show it right now. */
+    private fun showTipsNow() {
+        OverlayPrefs.setTipDismissed(this, false)
+        tipOffered = true
+        hideTip(false)
+        showTip()
+    }
+
+    private fun showTip() {
+        if (tipAttached) return
+        val view = tipView ?: OverlayTipView(this).also { created ->
+            created.onDismiss = { dontShowAgain -> hideTip(dontShowAgain) }
+            tipView = created
+        }
+        val params = tipParams ?: WindowManager.LayoutParams(
+            WindowManager.LayoutParams.MATCH_PARENT,
+            WindowManager.LayoutParams.MATCH_PARENT,
+            overlayWindowType(),
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply { gravity = Gravity.CENTER }
+        tipParams = params
+        try {
+            windowManager.addView(view, params)
+            tipAttached = true
+        } catch (_: Exception) {
+            // A window token that is not ready yet must never take the overlay down with it.
+            tipAttached = false
+        }
+    }
+
+    private fun hideTip(dontShowAgain: Boolean) {
+        if (dontShowAgain) OverlayPrefs.setTipDismissed(this, true)
+        if (tipAttached) {
+            tipView?.let { view ->
+                try {
+                    windowManager.removeView(view)
+                } catch (_: Exception) {
+                }
+            }
+            tipAttached = false
+        }
+        tipView?.onDismiss = null
+        tipView = null
+        tipParams = null
+    }
+
     private fun createChips() {
         // The whole bar drags the window; a short press still reaches the chip underneath.
         val container = ControlBar(this, ::beginBarDrag, ::moveBar, {}).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(7f), dp(5f), dp(7f), dp(5f))
-            background = roundedBackground(Color.argb(236, 13, 27, 42), Color.argb(150, 132, 191, 208), dp(1f))
+            setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+            // 50% transparent: the map stays readable behind the bar (v3.3).
+            background = roundedBackground(
+                Color.argb(128, 13, 27, 42),
+                Color.argb(105, 247, 250, 252),
+                dp(1f),
+            )
         }
 
         val brand = TextView(this).apply {
             text = "360도"
             setTextColor(Color.parseColor("#FFB84D"))
-            textSize = 10.5f
+            textSize = 12f
             typeface = Typeface.DEFAULT_BOLD
-            setPadding(dp(6f), dp(2f), dp(4f), dp(2f))
+            setPadding(dp(5f), dp(1f), dp(5f), dp(3f))
             gravity = Gravity.CENTER_VERTICAL
+            includeFontPadding = false
         }
         brandChip = brand
 
-        val handle = TextView(this).apply {
-            text = "⋮⋮"
-            setTextColor(Color.parseColor("#B8ECF5"))
-            textSize = 12f
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            setPadding(dp(7f), dp(4f), dp(7f), dp(4f))
-            contentDescription = "메뉴바 이동"
-        }
-
+        // v3.3: the ⋮⋮ drag handle is gone — the whole bar is the handle, so it needs no extra glyph.
         val row1 = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            addView(handle)
             addView(brand)
         }
 
@@ -404,17 +478,22 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun makeChip(label: String, onClick: () -> Unit): TextView = TextView(this).apply {
         text = label
-        setTextColor(Color.parseColor("#0D1B2A"))
-        textSize = 11.5f
+        // Chips sit on the dark, half transparent bar, so their text starts out light.
+        setTextColor(Color.argb(235, 247, 250, 252))
+        // v3.3: every chip and its touch target is a step bigger than v3.2.
+        textSize = 13f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
-        setPadding(dp(8f), dp(6f), dp(8f), dp(6f))
+        includeFontPadding = false
+        minWidth = dp(34f)
+        minHeight = dp(34f)
+        setPadding(dp(9f), dp(7f), dp(9f), dp(7f))
         background = chipBackground(false, false)
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(4f) }
+        ).apply { marginStart = dp(5f) }
     }
 
     private fun chipBackground(active: Boolean, on: Boolean, color: Int = accentColor): GradientDrawable {
@@ -424,21 +503,22 @@ class OverlayService : Service(), OverlayView.Listener {
         when {
             active -> {
                 fill = color
-                stroke = Color.argb(220, 13, 27, 42)
+                stroke = Color.argb(235, 13, 27, 42)
             }
 
             on -> {
-                fill = Color.argb(70, Color.red(color), Color.green(color), Color.blue(color))
-                stroke = Color.argb(160, 13, 27, 42)
+                fill = Color.argb(72, Color.red(color), Color.green(color), Color.blue(color))
+                stroke = Color.argb(215, Color.red(color), Color.green(color), Color.blue(color))
             }
 
             else -> {
-                fill = Color.argb(242, 247, 250, 252)
-                stroke = Color.argb(90, 96, 114, 126)
+                // Slot off: dark translucent slate, clearly dimmer than a live slot.
+                fill = Color.argb(135, 58, 72, 88)
+                stroke = Color.argb(70, 247, 250, 252)
             }
         }
         return GradientDrawable().apply {
-            cornerRadius = dp(14f).toFloat()
+            cornerRadius = dp(15f).toFloat()
             setColor(fill)
             setStroke(strokeWidth, stroke)
         }
@@ -446,8 +526,8 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun chipTextColor(active: Boolean, on: Boolean, color: Int = accentColor): Int = when {
         active -> if (isDarkColor(color)) Color.parseColor("#F7FAFC") else Color.parseColor("#0D1B2A")
-        on -> Color.parseColor("#0D1B2A")
-        else -> Color.parseColor("#60727E")
+        on -> Color.parseColor("#F7FAFC")
+        else -> Color.argb(150, 247, 250, 252)
     }
 
     private fun isDarkColor(color: Int): Boolean {
@@ -462,10 +542,12 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun updateChips() {
-        lockChip?.text = if (isLocked) "잠금 해제" else "잠금"
-        lockChip?.setTextColor(if (isLocked) Color.parseColor("#9C6100") else Color.parseColor("#0D1B2A"))
+        lockChip?.text = if (isLocked) "해제" else "잠금"
+        lockChip?.setTextColor(
+            if (isLocked) Color.parseColor("#FFD9A0") else Color.argb(235, 247, 250, 252),
+        )
         lockChip?.background = if (isLocked) {
-            roundedBackground(Color.parseColor("#FFF0D0"), Color.parseColor("#E1AC50"), dp(1f))
+            roundedBackground(Color.argb(210, 120, 82, 12), Color.parseColor("#E1AC50"), dp(1f))
         } else {
             chipBackground(false, false)
         }
@@ -480,8 +562,10 @@ class OverlayService : Service(), OverlayView.Listener {
         }
 
         val count = slotValues.count { value -> value != null }
-        clearChip?.text = if (count > 0) "지우기 $count" else "지우기"
-        clearChip?.setTextColor(if (count > 0) Color.parseColor("#C83E37") else Color.parseColor("#60727E"))
+        clearChip?.text = "지우기"
+        clearChip?.setTextColor(
+            if (count > 0) Color.parseColor("#FFB3AD") else Color.argb(150, 247, 250, 252),
+        )
         brandChip?.setTextColor(accentColor)
     }
 
@@ -593,6 +677,29 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
+    /**
+     * Rotation or a display-size change can leave the dial larger than the screen. Shrink it around
+     * the same centre so it always fits, and let the position clamps pull it back on screen.
+     */
+    private fun normalizeProtractorSize() {
+        val view = protractorView ?: return
+        val params = protractorParams ?: return
+        if (sizePx <= 0 || !protractorAttached) return
+        val maximum = max(dp(180f), min(screenWidth, screenHeight) - dp(8f))
+        if (sizePx <= maximum) return
+        val centerX = params.x + sizePx / 2f
+        val centerY = params.y + sizePx / 2f
+        sizePx = maximum
+        params.width = sizePx
+        params.height = sizePx
+        params.x = (centerX - sizePx / 2f).roundToInt()
+        params.y = (centerY - sizePx / 2f).roundToInt()
+        try {
+            windowManager.updateViewLayout(view, params)
+        } catch (_: Exception) {
+        }
+    }
+
     private fun clampProtractorPosition() {
         val view = protractorView ?: return
         val params = protractorParams ?: return
@@ -693,18 +800,25 @@ class OverlayService : Service(), OverlayView.Listener {
         // Position is already applied on every move; nothing to commit.
     }
 
-    override fun onScaleRequested(centerRawX: Float, centerRawY: Float, sizePx: Int) {
+    override fun onScaleRequested(
+        anchorRawX: Float,
+        anchorRawY: Float,
+        anchorFracX: Float,
+        anchorFracY: Float,
+        sizePx: Int,
+    ) {
         val view = protractorView ?: return
         val params = protractorParams ?: return
         if (!protractorAttached) return
         val minimum = dp(180f)
         val maximum = min(screenWidth, screenHeight) - dp(8f)
         val next = sizePx.coerceIn(minimum, max(minimum, maximum))
-        // The dial is placed from the fixed raw midpoint of the fingers, so resizing the window never
-        // changes the coordinates the gesture is measured in (that feedback is what looked like
-        // shaking). Sub-pixel updates are dropped as well.
-        val nextX = (centerRawX - next / 2f).roundToInt()
-        val nextY = (centerRawY - next / 2f).roundToInt()
+        // The point of the dial that sits between the fingers stays under them while it grows or
+        // shrinks, so the dial zooms in place instead of jumping its centre to the touch point.
+        val fracX = anchorFracX.coerceIn(0f, 1f)
+        val fracY = anchorFracY.coerceIn(0f, 1f)
+        val nextX = (anchorRawX - fracX * next).roundToInt()
+        val nextY = (anchorRawY - fracY * next).roundToInt()
         val sizeChanged = abs(next - this.sizePx) >= 2
         val moved = abs(nextX - params.x) >= 1 || abs(nextY - params.y) >= 1
         if (!sizeChanged && !moved) return
@@ -805,28 +919,42 @@ class OverlayService : Service(), OverlayView.Listener {
 }
 
 /**
- * The floating control bar container. A press anywhere on the bar (over a chip or between chips)
- * that travels further than the system touch slop drags the window through the callbacks; a shorter
- * press is left to the chip underneath, so its click still fires.
+ * The floating control bar container.
+ *
+ * v3.3: one finger only. A press anywhere on the bar that travels further than the system touch
+ * slop drags the window; the drag origin is captured at the moment the slop is passed, so the bar
+ * starts moving from where the finger is and never jumps. A second finger cancels the drag and the
+ * pointer that owns it is tracked by id, so lifting the first finger cannot hand the drag to the
+ * other one (that used to make the bar shoot across the screen). A shorter press is left to the
+ * chip underneath, so its click still fires.
  */
 private class ControlBar(
     context: Context,
-    private val onPressStart: (Float, Float) -> Unit,
+    private val onDragStart: (Float, Float) -> Unit,
     private val onDragMove: (Float, Float) -> Unit,
-    private val onPressEnd: () -> Unit,
+    private val onDragEnd: () -> Unit,
 ) : LinearLayout(context) {
 
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var downRawX = 0f
     private var downRawY = 0f
     private var dragging = false
+    private var blocked = false
 
     override fun onInterceptTouchEvent(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> beginPress(event)
-            MotionEvent.ACTION_MOVE -> if (!dragging && passedSlop(event)) {
-                dragging = true
+
+            MotionEvent.ACTION_POINTER_DOWN -> stopDrag()
+
+            MotionEvent.ACTION_MOVE -> if (!dragging && !blocked && passedSlop(event)) {
+                startDrag(event)
                 return true
+            }
+
+            MotionEvent.ACTION_POINTER_UP -> {
+                if (event.getPointerId(event.actionIndex) == activePointerId) stopDrag()
             }
 
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> endPress()
@@ -842,11 +970,12 @@ private class ControlBar(
             }
 
             MotionEvent.ACTION_MOVE -> {
+                if (blocked) return true
                 if (!dragging) {
                     if (!passedSlop(event)) return true
-                    dragging = true
+                    startDrag(event)
                 }
-                onDragMove(event.rawX, event.rawY)
+                onDragMove(rawX(event), rawY(event))
                 return true
             }
 
@@ -859,17 +988,41 @@ private class ControlBar(
     }
 
     private fun beginPress(event: MotionEvent) {
-        downRawX = event.rawX
-        downRawY = event.rawY
+        activePointerId = event.getPointerId(0)
+        downRawX = rawX(event)
+        downRawY = rawY(event)
         dragging = false
-        onPressStart(event.rawX, event.rawY)
+        blocked = false
+    }
+
+    /** The press travelled past the slop: from this exact point the window follows the finger. */
+    private fun startDrag(event: MotionEvent) {
+        dragging = true
+        onDragStart(rawX(event), rawY(event))
     }
 
     private fun endPress() {
-        if (dragging) onPressEnd()
+        if (dragging) onDragEnd()
         dragging = false
+        blocked = false
+        activePointerId = MotionEvent.INVALID_POINTER_ID
     }
 
+    private fun stopDrag() {
+        if (dragging) onDragEnd()
+        dragging = false
+        blocked = true
+    }
+
+    private fun pointerIndex(event: MotionEvent): Int {
+        val index = event.findPointerIndex(activePointerId)
+        return if (index >= 0) index else 0
+    }
+
+    private fun rawX(event: MotionEvent): Float = event.getRawX(pointerIndex(event))
+
+    private fun rawY(event: MotionEvent): Float = event.getRawY(pointerIndex(event))
+
     private fun passedSlop(event: MotionEvent): Boolean =
-        abs(event.rawX - downRawX) > touchSlop || abs(event.rawY - downRawY) > touchSlop
+        abs(rawX(event) - downRawX) > touchSlop || abs(rawY(event) - downRawY) > touchSlop
 }

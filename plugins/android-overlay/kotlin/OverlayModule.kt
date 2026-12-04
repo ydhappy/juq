@@ -259,9 +259,24 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
             val map: WritableMap = Arguments.createMap()
             map.putString("accentColor", OverlayPrefs.toHex(OverlayPrefs.accentColor(reactContext)))
             map.putDouble("textScale", OverlayPrefs.textScale(reactContext).toDouble())
+            map.putBoolean("tipsDismissed", OverlayPrefs.tipDismissed(reactContext))
             promise.resolve(map)
         } catch (error: Exception) {
             promise.reject("overlay_settings_read_failed", error.message, error)
+        }
+    }
+
+    /** Settings screen: shows the first-run 사용 팁 again, now if the overlay is running. */
+    @ReactMethod
+    fun showTips(promise: Promise) {
+        try {
+            OverlayPrefs.setTipDismissed(reactContext, false)
+            if (OverlayService.isRunning) {
+                sendServiceAction(OverlayService.ACTION_SHOW_TIPS)
+            }
+            promise.resolve(OverlayService.isRunning)
+        } catch (error: Exception) {
+            promise.reject("overlay_tips_failed", error.message, error)
         }
     }
 

@@ -16,6 +16,9 @@ object OverlayPrefs {
     const val KEY_ACCENT_COLOR = "accent_color"
     const val KEY_TEXT_SCALE = "text_scale"
 
+    /** True once the user asked not to see the first-run 사용 팁 again. */
+    const val KEY_TIP_DISMISSED = "tip_dismissed"
+
     /** White matches the original protractor look and stays readable over both map themes. */
     val DEFAULT_ACCENT_COLOR: Int = 0xFFF7FAFC.toInt()
 
@@ -42,6 +45,15 @@ object OverlayPrefs {
             editor.putFloat(KEY_TEXT_SCALE, textScale.coerceIn(MIN_TEXT_SCALE, MAX_TEXT_SCALE))
         }
         editor.apply()
+    }
+
+    /** True once the user ticked "다시 보지 않기" on the first-run 사용 팁. */
+    fun tipDismissed(context: Context): Boolean =
+        preferences(context).getBoolean(KEY_TIP_DISMISSED, false)
+
+    /** Remembers the 사용 팁 choice; false brings the tip back on the next overlay start. */
+    fun setTipDismissed(context: Context, dismissed: Boolean) {
+        preferences(context).edit().putBoolean(KEY_TIP_DISMISSED, dismissed).apply()
     }
 
     /** "#F7FAFC" for the given colour, ignoring the alpha channel. */

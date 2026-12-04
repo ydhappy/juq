@@ -13,6 +13,7 @@ import {
   moveTaskToBack,
   pauseSystemOverlay,
   setOverlaySettings,
+  showOverlayTips,
   startSystemOverlay,
   stopSystemOverlay,
   type OverlaySettings,
@@ -114,6 +115,7 @@ export default function SettingsScreen() {
   const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_OVERLAY_SETTINGS);
   const [hexInput, setHexInput] = useState(DEFAULT_OVERLAY_SETTINGS.accentColor);
   const [hexError, setHexError] = useState<string | null>(null);
+  const [tipNote, setTipNote] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
 
   useEffect(() => {
@@ -158,6 +160,16 @@ export default function SettingsScreen() {
   const changeTextScale = (value: number) => {
     void apply({ ...settings, textScale: clampTextScale(value) });
   };
+
+  // 사용 팁 다시 보기: '다시 보지 않기'를 해제하고, 오버레이가 돌고 있으면 지금 바로 띄운다.
+  const reopenTips = useCallback(async () => {
+    const shownNow = await showOverlayTips();
+    setTipNote(
+      shownNow
+        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기'를 누르면 닫힙니다."
+        : "사용 팁을 다시 켰습니다. 다음에 오버레이가 시작될 때 표시됩니다.",
+    );
+  }, []);
 
   // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
   const leave = useCallback(async () => {
@@ -300,6 +312,19 @@ export default function SettingsScreen() {
             })}
           </View>
 
+          <Text style={styles.sectionTitle}>사용 팁</Text>
+          <Pressable
+            onPress={() => void reopenTips()}
+            accessibilityRole="button"
+            accessibilityLabel="사용 팁 다시 보기"
+            style={({ pressed }) => [styles.tipButton, pressed && styles.pressed]}
+          >
+            <Text style={styles.tipButtonText}>사용 팁 다시 보기</Text>
+          </Pressable>
+          <Text style={styles.tipHint}>
+            {tipNote ?? "처음 실행할 때 나오는 손가락 사용 안내를 다시 띄웁니다."}
+          </Text>
+
           <Text style={styles.note}>
             {loaded
               ? "설정은 누르는 즉시 저장됩니다. '오버레이로 돌아가기'를 누르면 바뀐 설정으로 오버레이가 다시 나타나고, ✕를 누르면 앱이 완전히 종료됩니다."
@@ -357,6 +382,9 @@ const styles = StyleSheet.create({
   presetChipText: { color: "rgba(247,250,252,0.72)", fontSize: 11, fontWeight: "800" },
   presetChipTextSelected: { color: "#E6FBFF" },
   note: { color: "rgba(247,250,252,0.5)", fontSize: 10, fontWeight: "600", lineHeight: 14, marginTop: 14 },
+  tipButton: { minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.55)", backgroundColor: "rgba(247,250,252,0.08)" },
+  tipButtonText: { color: PAPER, fontSize: 13, fontWeight: "800" },
+  tipHint: { color: "rgba(247,250,252,0.5)", fontSize: 10, fontWeight: "600", lineHeight: 14, marginTop: 6 },
   footer: { width: "100%", paddingTop: 8, gap: 6, alignItems: "center" },
   backButton: { width: "100%", minHeight: 48, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
   backButtonText: { color: INK, fontSize: 15, fontWeight: "800" },
