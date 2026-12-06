@@ -30,14 +30,8 @@ object OverlayPrefs {
     const val KEY_DIAL_SIZE = "dial_size"
     const val KEY_DIAL_X = "dial_x"
     const val KEY_DIAL_Y = "dial_y"
-
-    /** Transparent margin that was included in [KEY_DIAL_SIZE] (0 for v3.4 and older). */
-    const val KEY_DIAL_PAD = "dial_pad"
     const val KEY_BAR_X = "bar_x"
     const val KEY_BAR_Y = "bar_y"
-
-    /** Lock state, kept across restarts like the pins (v3.5, G-7). */
-    const val KEY_LOCKED = "locked"
 
     /** White matches the original protractor look and stays readable over both map themes. */
     val DEFAULT_ACCENT_COLOR: Int = 0xFFF7FAFC.toInt()
@@ -77,13 +71,6 @@ object OverlayPrefs {
     /** Remembers the 사용 팁 choice; false brings the tip back on the next overlay start. */
     fun setTipDismissed(context: Context, dismissed: Boolean) {
         preferences(context).edit().putBoolean(KEY_TIP_DISMISSED, dismissed).apply()
-    }
-
-    /** True when the protractor was left locked (touch passes through to the map). */
-    fun locked(context: Context): Boolean = preferences(context).getBoolean(KEY_LOCKED, false)
-
-    fun setLocked(context: Context, locked: Boolean) {
-        preferences(context).edit().putBoolean(KEY_LOCKED, locked).apply()
     }
 
     /** "#F7FAFC" for the given colour, ignoring the alpha channel. */
@@ -129,21 +116,12 @@ object OverlayPrefs {
         if (commit) editor.commit() else editor.apply()
     }
 
-    /**
-     * Dial window geometry of the last run; null when nothing was stored yet. [DialGeometry.pad] is
-     * the transparent margin included in [DialGeometry.size] — 0 for geometry written by v3.4 or
-     * older, whose size was the dial itself.
-     */
+    /** Dial size and window position of the last run; null when nothing was stored yet. */
     fun savedDial(context: Context): DialGeometry? {
         val prefs = preferences(context)
         val size = prefs.getInt(KEY_DIAL_SIZE, 0)
         if (size <= 0) return null
-        return DialGeometry(
-            size,
-            prefs.getInt(KEY_DIAL_X, 0),
-            prefs.getInt(KEY_DIAL_Y, 0),
-            prefs.getInt(KEY_DIAL_PAD, 0),
-        )
+        return DialGeometry(size, prefs.getInt(KEY_DIAL_X, 0), prefs.getInt(KEY_DIAL_Y, 0))
     }
 
     fun saveDial(context: Context, geometry: DialGeometry, commit: Boolean = false) {
@@ -151,7 +129,6 @@ object OverlayPrefs {
         editor.putInt(KEY_DIAL_SIZE, geometry.size)
         editor.putInt(KEY_DIAL_X, geometry.x)
         editor.putInt(KEY_DIAL_Y, geometry.y)
-        editor.putInt(KEY_DIAL_PAD, geometry.pad)
         if (commit) editor.commit() else editor.apply()
     }
 
@@ -169,7 +146,7 @@ object OverlayPrefs {
         if (commit) editor.commit() else editor.apply()
     }
 
-    data class DialGeometry(val size: Int, val x: Int, val y: Int, val pad: Int = 0)
+    data class DialGeometry(val size: Int, val x: Int, val y: Int)
 
     private fun slotOnKey(slot: Int) = "slot_${slot}_on"
 

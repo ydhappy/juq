@@ -227,9 +227,6 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         state.putString("angles", OverlayService.activeReadings)
         state.putString("slots", OverlayService.slotReadings)
         state.putInt("activeSlot", OverlayService.activeSlotIndex)
-        // v3.5.2: the last startup failure, so the app screen can show why the overlay is not up
-        // (notifications may be switched off, and the user should still see the reason).
-        state.putString("lastError", OverlayService.lastError)
         promise.resolve(state)
     }
 
@@ -239,23 +236,10 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
             promise.reject("overlay_not_running", "오버레이가 실행 중이 아닙니다.")
             return
         }
-        // v3.5 (M-3): the value travels with the command, so a second tap or a delayed command can
-        // never flip the state to the opposite of what the button says.
-        try {
-            val intent = Intent(reactContext, OverlayService::class.java)
-                .setAction(OverlayService.ACTION_SET_LOCKED)
-                .putExtra(OverlayService.EXTRA_LOCKED, locked)
-            if (OverlayService.isRunning) {
-                reactContext.startService(intent)
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                reactContext.startForegroundService(intent)
-            } else {
-                reactContext.startService(intent)
-            }
-            promise.resolve(true)
-        } catch (error: Exception) {
-            promise.reject("overlay_lock_failed", error.message, error)
+        if (OverlayService.isLocked != locked) {
+            sendServiceAction(OverlayService.ACTION_TOGGLE_LOCK)
         }
+        promise.resolve(true)
     }
 
     @ReactMethod
@@ -288,8 +272,6 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         try {
             if (OverlayService.isRunning) {
                 // The card opens with the saved checkbox state and writes back only what 확인 says.
-                // Every way out of the settings screen also closes it (v3.5, R-2), so it cannot be
-                // left on top of the launcher.
                 sendServiceAction(OverlayService.ACTION_SHOW_TIPS)
                 promise.resolve(true)
             } else {
@@ -335,38 +317,19 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
             return
         }
         settingsScreenActive = false
-        // v3.5 (R-2): the 사용 팁 opened from the settings screen must never stay on the launcher.
-        if (OverlayService.isRunning) {
-            try {
-                sendServiceAction(OverlayService.ACTION_HIDE_TIP)
-            } catch (_: Exception) {
-            }
-        }
-        // Resolve on the UI thread, after the task really moved back; the overlay is asked back only
-        // then, so it never flashes on top of the settings screen (v3.5, M-6).
         activity.runOnUiThread {
-            val moved = try {
+            try {
                 activity.moveTaskToBack(true)
             } catch (_: Exception) {
-                false
             }
-            if (moved && OverlayService.isRunning) {
-                try {
-                    sendServiceAction(OverlayService.ACTION_SHOW_AFTER_LEAVE)
-                } catch (_: Exception) {
-                }
-            }
-            promise.resolve(moved)
         }
+        promise.resolve(true)
     }
 
     /** "settings" when the app was opened from the overlay's ⚙️, otherwise "overlay". */
     @ReactMethod
     fun consumeLaunchMode(promise: Promise) {
-        // v3.5 (G-6): the launch mode is consumed, not just reported, so a later plain start of the
-        // app cannot be mistaken for another ⚙️ visit.
         promise.resolve(pendingLaunchMode)
-        pendingLaunchMode = LAUNCH_MODE_OVERLAY
     }
 
     @ReactMethod
@@ -381,11 +344,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
 
     private fun sendServiceAction(action: String) {
         val intent = Intent(reactContext, OverlayService::class.java).setAction(action)
-        // A running service is already a foreground service, so a plain start keeps working even
-        // while the app task is in the background (v3.5, M-6).
-        if (OverlayService.isRunning) {
-            reactContext.startService(intent)
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             reactContext.startForegroundService(intent)
         } else {
             reactContext.startService(intent)

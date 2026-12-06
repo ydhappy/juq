@@ -66,44 +66,32 @@ const MAIN_ACTIVITY_SNIPPET = `
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    // v3.5.5: 홈/최근 앱으로 나가면 설정 화면에서 띄운 사용 팁만 정리한다.
-    try {
-      OverlayService.dismissTipIfShown(this)
-    } catch (error: Throwable) {
-      android.util.Log.e("JuqOverlay", "onUserLeaveHint", error)
+    // Home or recents leaves the settings screen: the next app icon tap must start the overlay.
+    if (OverlayModule.settingsScreenActive) {
+      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
     }
   }
 
-  override fun onStop() {
-    super.onStop()
-    // The app task is really hidden now: close a tip that is still up (R-2) and let a deferred
-    // "오버레이로 돌아가기" attach the windows only once the settings screen is out of the way (M-6).
-    try {
-      OverlayService.dismissTipIfShown(this)
-      OverlayService.flushDeferredShow(this)
-    } catch (error: Throwable) {
-      android.util.Log.e("JuqOverlay", "onStop", error)
-    }
-  }
-
-  /**
-   * Opens the overlay (or the settings screen) for this launch.
-   *
-   * v3.5.1: the whole launch path is wrapped, because an exception here runs before the first frame
-   * and the user sees only the app closing itself. A failure now leaves the app screen visible — the
-   * fallback UI with the permission button — instead of taking the process down.
-   */
   private fun resolveOverlayLaunch(forceOverlay: Boolean) {
-    try {
-      // The module closes the app task through this reference (✕ on the bar and on the settings screen).
-      OverlayModule.attachActivity(this)
-      OverlayModule.consumeSettingsRequest()
-      // v3.5.5: 첫 화면은 항상 설정 화면으로 열고, 사용자가 '오버레이 실행'을 누를 때만 오버레이를 띄운다.
+    // The module closes the app task through this reference (✕ on the bar and on the settings screen).
+    OverlayModule.attachActivity(this)
+    if (OverlayModule.consumeSettingsRequest()) {
       OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+      // Nothing of the overlay may stay on top of the settings screen.
       OverlayService.suspendIfRunning(this)
-    } catch (error: Throwable) {
-      android.util.Log.e("JuqOverlay", "resolveOverlayLaunch", error)
+      return
     }
+    if (!forceOverlay && OverlayModule.settingsScreenActive) {
+      OverlayService.suspendIfRunning(this)
+      return
+    }
+    OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+    if (!Settings.canDrawOverlays(this)) {
+      requestOverlayPermissionOnce()
+      return
+    }
+    startProtractorOverlay()
+    moveTaskToBack(true)
   }
 
   private fun requestOverlayPermissionOnce() {
@@ -116,7 +104,7 @@ const MAIN_ACTIVITY_SNIPPET = `
           Uri.parse("package:" + packageName),
         ),
       )
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
     }
   }
 
@@ -129,54 +117,7 @@ const MAIN_ACTIVITY_SNIPPET = `
       } else {
         startService(serviceIntent)
       }
-    } catch (error: Throwable) {
-      android.util.Log.e("JuqOverlay", "startProtractorOverlay", error)
-    }
-  }
-
-  /**
-   * v3.5.2: the app screen is hidden only after the overlay is really on screen.
-   *
-   * Until v3.5.1 this hid the app right after asking for the service, whatever happened next. If the
-   * service stopped for any reason the user was left looking at the map with nothing on it - the app
-   * had "just closed itself". Now the task moves back the moment the service reports the windows up
-   * (the very next 250 ms tick in practice, and at once when the overlay was already running), and a
-   * launch that could not show the overlay keeps the app in front together with the reason.
-   */
-  private fun hideAppWhenOverlayReady(attempt: Int) {
-    if (isFinishing || isDestroyed) return
-    if (OverlayService.isRunning) {
-      try {
-        moveTaskToBack(true)
-      } catch (error: Throwable) {
-        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
-      }
-      return
-    }
-    if (attempt >= 16) {
-      notifyLaunchFailure()
-      return
-    }
-    try {
-      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
-        { hideAppWhenOverlayReady(attempt + 1) },
-        250L,
-      )
-    } catch (error: Throwable) {
-      android.util.Log.e("JuqOverlay", "hideAppWhenOverlayReady", error)
-    }
-  }
-
-  /** Says out loud why the overlay is not up, so the app never vanishes without a word. */
-  private fun notifyLaunchFailure() {
-    val reason = OverlayService.lastError ?: "오버레이가 시작되지 않았습니다. 앱에서 다시 켜 주세요."
-    try {
-      android.widget.Toast.makeText(
-        this,
-        "오버레이를 켜지 못했습니다 — " + reason,
-        android.widget.Toast.LENGTH_LONG,
-      ).show()
-    } catch (_: Throwable) {
+    } catch (_: Exception) {
     }
   }
 
@@ -223,12 +164,6 @@ function withOverlayManifest(config) {
     if (!application) {
       throw new Error("with-android-overlay: AndroidManifest.xml has no <application> element.");
     }
-
-    // Natural source/privacy hardening (v3.5.1): the overlay keeps its state in SharedPreferences,
-    // which there is no reason to copy off the device with a backup, and the app never has to reach
-    // a plain-http endpoint. Both are explicit so a future Expo default cannot silently flip them.
-    application.$["android:allowBackup"] = "false";
-    application.$["android:usesCleartextTraffic"] = "false";
 
     // Keep one MainActivity instance: re-launching the app reuses it and resumes on the overlay.
     application.activity = application.activity || [];
@@ -362,7 +297,6 @@ function withOverlayMainActivity(config) {
     const requiredImports = [
       "import android.content.Intent",
       "import android.net.Uri",
-      "import android.os.Build",
       "import android.provider.Settings",
       `import ${pkg}.overlay.OverlayModule`,
       `import ${pkg}.overlay.OverlayService`,
@@ -480,11 +414,6 @@ function withOverlayReleaseSigning(config) {
           '            storePassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
           '            keyAlias System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
           '            keyPassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
-          // v3.5.1: v1 + v2 + v3 together, the same schemes the earlier releases were signed with,
-          // so Android 13+ can verify with v3 and a verifier without v3 support still has v2/v1.
-          "            enableV1Signing true",
-          "            enableV2Signing true",
-          "            enableV3Signing true",
           "        }",
           "        debug {",
         ].join("\n");
@@ -508,10 +437,6 @@ function withOverlayReleaseSigning(config) {
           '                storePassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
           '                keyAlias = System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
           '                keyPassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
-          // v3.5.1: sign with v1 + v2 + v3 together.
-          "                enableV1Signing = true",
-          "                enableV2Signing = true",
-          "                enableV3Signing = true",
           "            }",
           "            getByName(\"debug\") {",
         ].join("\n");

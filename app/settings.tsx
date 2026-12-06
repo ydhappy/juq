@@ -1,28 +1,22 @@
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
 import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
 
 import { ScreenContainer } from "@/components/screen-container";
 import {
   DEFAULT_OVERLAY_SETTINGS,
-  IDLE_OVERLAY_STATE,
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
-  ensureNotificationPermission,
   exitApp,
   getOverlaySettings,
-  getOverlayState,
   moveTaskToBack,
   pauseSystemOverlay,
-  requestOverlayPermission,
   setOverlaySettings,
   showOverlayTips,
   startSystemOverlay,
   stopSystemOverlay,
-  subscribeOverlayState,
   type OverlaySettings,
-  type OverlayState,
 } from "@/lib/native-overlay";
 
 const INK = "#0D1B2A";
@@ -123,7 +117,6 @@ export default function SettingsScreen() {
   const [hexError, setHexError] = useState<string | null>(null);
   const [tipNote, setTipNote] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
-  const [overlayState, setOverlayState] = useState<OverlayState>(IDLE_OVERLAY_STATE);
 
   useEffect(() => {
     let mounted = true;
@@ -133,23 +126,8 @@ export default function SettingsScreen() {
       setHexInput(stored.accentColor);
       setLoaded(true);
     });
-    void getOverlayState().then((state) => {
-      if (mounted) setOverlayState(state);
-    });
-    const sub = subscribeOverlayState((partial) => {
-      if (mounted) setOverlayState((prev) => ({ ...prev, ...partial }));
-    });
-    const appStateSub = AppState.addEventListener("change", (nextState) => {
-      if (nextState === "active" && mounted) {
-        void getOverlayState().then((state) => {
-          if (mounted) setOverlayState(state);
-        });
-      }
-    });
     return () => {
       mounted = false;
-      sub?.remove();
-      appStateSub.remove();
     };
   }, []);
 
@@ -157,9 +135,6 @@ export default function SettingsScreen() {
   // (서비스와 측정 각도는 그대로 두고 창만 숨기므로, 돌아가면 각도가 살아 있다.)
   useEffect(() => {
     void pauseSystemOverlay();
-    // v3.5 (M-8): Android 13+ 알림 권한을 여기서 1회 요청한다. 액티비티가 화면 맨 앞에 있을 때라야
-    // 시스템 대화상자가 안정적으로 뜨고, 거부해도 오버레이 자체는 그대로 동작한다.
-    void ensureNotificationPermission();
   }, []);
 
   const apply = useCallback(async (next: OverlaySettings) => {
@@ -187,45 +162,39 @@ export default function SettingsScreen() {
   };
 
   // 사용 팁 다시 보기: 오버레이가 돌고 있으면 지금 바로 띄운다(체크박스는 저장된 상태 그대로).
-  // 홈·최근 앱·뒤로가기로 이 화면을 벗어나면 카드도 함께 닫힌다(v3.5, R-2).
   const reopenTips = useCallback(async () => {
     const shownNow = await showOverlayTips();
     setTipNote(
       shownNow
-        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기', ✕, 뒤로가기 중 하나로 닫을 수 있습니다."
+        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기'를 누르면 닫힙니다."
         : "사용 팁을 다시 켰습니다. 다음에 오버레이가 시작될 때 표시됩니다.",
     );
   }, []);
 
-  // '오버레이 실행' / '오버레이로 돌아가기'와 Android 뒤로가기:
-  // 설정 화면을 뒤로 내린 뒤(MainActivity.onStop → flushDeferredShow) 오버레이를 안정적으로 띄운다.
+  // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
   const leave = useCallback(async () => {
-    if (!overlayState.permission) {
-      await requestOverlayPermission();
-      setOverlayState(await getOverlayState());
+    const started = await startSystemOverlay();
+    if (!started) {
+      // 권한이 없거나 네이티브 모듈이 없는 빌드: 앱 화면으로 돌아가 권한 안내를 보여 준다.
+      router.replace("/");
       return;
     }
-    await startSystemOverlay();
-    await moveTaskToBack();
-  }, [overlayState.permission]);
-
-  const handleEnableOverlay = useCallback(async () => {
-    if (!overlayState.permission) {
-      await requestOverlayPermission();
-      setOverlayState(await getOverlayState());
-      return;
+    const moved = await moveTaskToBack();
+    if (!moved) {
+      // 활동이 없어 앱을 내릴 수 없으면, 설정 화면 위에 오버레이가 남지 않게 다시 숨긴다.
+      await stopSystemOverlay();
+      router.replace("/");
     }
-    await startSystemOverlay();
-    await moveTaskToBack();
-  }, [overlayState.permission]);
+  }, [router]);
 
   // 설정 화면의 ✕: 오버레이를 끄고 앱을 완전히 종료한다.
   const closeApp = useCallback(async () => {
     const exited = await exitApp();
     if (!exited) {
       await stopSystemOverlay();
+      router.replace("/");
     }
-  }, []);
+  }, [router]);
 
   // Android 뒤로가기는 설정 화면을 닫고 오버레이만 남긴다(프리뷰 화면으로 가지 않게).
   useEffect(() => {
@@ -260,22 +229,6 @@ export default function SettingsScreen() {
         </View>
 
         <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
-          {(!overlayState.permission || overlayState.lastError) ? (
-            <View style={styles.statusCard}>
-              <View style={styles.statusMeta}>
-                <Text style={styles.statusTitle}>
-                  {overlayState.permission ? "오버레이를 바로 띄우지 못했습니다" : "다른 앱 위 오버레이 권한이 필요합니다"}
-                </Text>
-                <Text style={styles.statusDesc}>
-                  {overlayState.lastError ?? "네이버지도·카카오맵 위에 각도기를 띄우려면 권한을 켜 주세요."}
-                </Text>
-              </View>
-              <Pressable onPress={() => void handleEnableOverlay()} style={({ pressed }) => [styles.statusButton, pressed && styles.pressed]}>
-                <Text style={styles.statusButtonText}>{overlayState.permission ? "다시 켜기" : "켜기"}</Text>
-              </Pressable>
-            </View>
-          ) : null}
-
           <View style={styles.previewCard}>
             <OverlayPreview accentColor={settings.accentColor} textScale={settings.textScale} />
             <View style={styles.previewMeta}>
@@ -374,16 +327,14 @@ export default function SettingsScreen() {
 
           <Text style={styles.note}>
             {loaded
-              ? "설정은 누르는 즉시 저장됩니다. 아래 '오버레이 실행'을 누르면 지도 위에 각도기가 뜨고, ✕를 누르면 앱이 완전히 종료됩니다."
+              ? "설정은 누르는 즉시 저장됩니다. '오버레이로 돌아가기'를 누르면 바뀐 설정으로 오버레이가 다시 나타나고, ✕를 누르면 앱이 완전히 종료됩니다."
               : "저장된 설정을 불러오는 중입니다…"}
           </Text>
         </ScrollView>
 
         <View style={styles.footer}>
           <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}>
-            <Text style={styles.backButtonText}>
-              {!overlayState.permission ? "오버레이 권한 켜기" : overlayState.running ? "오버레이로 돌아가기" : "오버레이 실행"}
-            </Text>
+            <Text style={styles.backButtonText}>오버레이로 돌아가기</Text>
           </Pressable>
           <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
         </View>
@@ -402,12 +353,6 @@ const styles = StyleSheet.create({
   closeButtonText: { color: PAPER, fontSize: 14, fontWeight: "800" },
   body: { flex: 1, width: "100%" },
   bodyContent: { paddingBottom: 14 },
-  statusCard: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, borderWidth: 1, borderColor: "rgba(34,211,238,0.55)", backgroundColor: "rgba(34,211,238,0.12)", padding: 12, marginTop: 4, marginBottom: 8 },
-  statusMeta: { flex: 1, gap: 2 },
-  statusTitle: { color: PAPER, fontSize: 12.5, fontWeight: "800" },
-  statusDesc: { color: "rgba(247,250,252,0.72)", fontSize: 10.5, fontWeight: "600", lineHeight: 14 },
-  statusButton: { paddingHorizontal: 14, minHeight: 36, borderRadius: 10, backgroundColor: "#22D3EE", alignItems: "center", justifyContent: "center" },
-  statusButtonText: { color: INK, fontSize: 12.5, fontWeight: "800" },
   previewCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 16, borderWidth: 1, borderColor: "rgba(132,191,208,0.32)", backgroundColor: "rgba(247,250,252,0.07)", paddingVertical: 10, paddingHorizontal: 12, marginTop: 4 },
   previewMeta: { flex: 1, gap: 3 },
   previewValue: { color: PAPER, fontSize: 15, fontWeight: "800", letterSpacing: 0.4 },
