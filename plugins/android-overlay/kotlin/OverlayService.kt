@@ -270,10 +270,11 @@ class OverlayService : Service(), OverlayView.Listener {
             protractor.accentColor = accentColor
             protractor.textScale = textScale
             protractor.locked = isLocked
-            protractor.alpha = if (isLocked) 0.92f else 1f
+            protractor.alpha = 0f
             try {
                 windowManager.addView(protractor, protractorWindowParams)
                 protractorAttached = true
+                protractor.animate().alpha(if (isLocked) 0.92f else 1f).setDuration(130L).start()
             } catch (_: Exception) {
             }
         } else if (protractor.parent != null) {
@@ -283,9 +284,11 @@ class OverlayService : Service(), OverlayView.Listener {
         val chips = chipsView
         val chipsWindowParams = chipsParams
         if (!chipsAttached && chips != null && chips.parent == null && chipsWindowParams != null) {
+            chips.alpha = 0f
             try {
                 windowManager.addView(chips, chipsWindowParams)
                 chipsAttached = true
+                chips.animate().alpha(1f).setDuration(130L).start()
                 chips.post { clampChipsToScreen(chips, chipsWindowParams) }
             } catch (_: Exception) {
             }
@@ -707,8 +710,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
         launch.addFlags(
             Intent.FLAG_ACTIVITY_NEW_TASK or
-                Intent.FLAG_ACTIVITY_SINGLE_TOP or
-                Intent.FLAG_ACTIVITY_NO_ANIMATION,
+                Intent.FLAG_ACTIVITY_SINGLE_TOP,
         )
         OverlayModule.requestSettingsScreen()
         // Take the windows off the screen before the settings screen comes forward, and start the

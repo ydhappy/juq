@@ -316,6 +316,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         activity.runOnUiThread {
             try {
                 activity.moveTaskToBack(true)
+                activity.overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
             } catch (_: Exception) {
             }
         }

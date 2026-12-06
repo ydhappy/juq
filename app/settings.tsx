@@ -23,17 +23,17 @@ const INK = "#0D1B2A";
 const PAPER = "#F7FAFC";
 
 /** 1·2·3번 핀 색상(#FF4D4F, #2E7CF6, #22C55E)을 제외한 10가지 고대비 색상. */
-const PALETTE: string[] = [
-  "#F7FAFC",
-  "#111827",
-  "#1E3A8A",
-  "#EC4899",
-  "#F97316",
-  "#FACC15",
-  "#14B8A6",
-  "#00D6E6",
-  "#F59E0B",
-  "#A855F7",
+const PALETTE: { value: string; name: string }[] = [
+  { value: "#F7FAFC", name: "하양" },
+  { value: "#111827", name: "검정" },
+  { value: "#1E3A8A", name: "남색" },
+  { value: "#EC4899", name: "분홍" },
+  { value: "#F97316", name: "주황" },
+  { value: "#FACC15", name: "노랑" },
+  { value: "#14B8A6", name: "청록" },
+  { value: "#00D6E6", name: "하늘" },
+  { value: "#F59E0B", name: "황금" },
+  { value: "#A855F7", name: "보라" },
 ];
 
 const TEXT_SCALE_STEPS = [1, 1.5, 2];
@@ -177,6 +177,9 @@ export default function SettingsScreen() {
   }, [leave]);
 
   const textScaleLabel = `×${settings.textScale.toFixed(1)}`;
+  const selectedColorName =
+    PALETTE.find((item) => item.value.toUpperCase() === settings.accentColor.toUpperCase())?.name ??
+    "사용자 지정";
 
   return (
     <ScreenContainer edges={["top", "bottom", "left", "right"]} containerClassName="bg-background" safeAreaClassName="bg-background">
@@ -199,20 +202,25 @@ export default function SettingsScreen() {
           <View style={styles.previewCard}>
             <OverlayPreview accentColor={settings.accentColor} textScale={settings.textScale} />
             <View style={styles.previewMeta}>
+              <View style={styles.previewColorRow}>
+                <View style={[styles.previewDot, { backgroundColor: settings.accentColor }]} />
+                <Text style={styles.previewValue}>색상: {selectedColorName}</Text>
+              </View>
               <Text style={styles.previewLabel}>글자 크기 {textScaleLabel}</Text>
             </View>
           </View>
 
           <View style={[styles.swatchGrid, { marginTop: 14 }]}>
-            {PALETTE.map((colorValue) => {
-              const selected = colorValue.toUpperCase() === settings.accentColor.toUpperCase();
+            {PALETTE.map((item) => {
+              const selected = item.value.toUpperCase() === settings.accentColor.toUpperCase();
               return (
                 <Pressable
-                  key={colorValue}
-                  onPress={() => pickColor(colorValue)}
+                  key={item.value}
+                  onPress={() => pickColor(item.value)}
                   style={({ pressed }) => [styles.swatchCell, selected && styles.swatchCellSelected, pressed && styles.pressed]}
                 >
-                  <View style={[styles.swatch, { backgroundColor: colorValue }, selected && styles.swatchSelected]} />
+                  <View style={[styles.swatch, { backgroundColor: item.value }, selected && styles.swatchSelected]} />
+                  <Text style={[styles.swatchName, selected && styles.swatchNameSelected]}>{item.name}</Text>
                 </Pressable>
               );
             })}
@@ -282,49 +290,51 @@ const styles = StyleSheet.create({
   screen: { flex: 1, backgroundColor: INK, paddingHorizontal: 14, paddingTop: 6, paddingBottom: 8 },
   header: { width: "100%", paddingBottom: 6 },
   headerRow: { flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between" },
-  title: { color: PAPER, fontSize: 24, fontWeight: "800", letterSpacing: -0.4 },
-  subtitle: { color: "rgba(247,250,252,0.6)", fontSize: 11.5, fontWeight: "700", marginTop: 2 },
-  closeButton: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(247,250,252,0.08)" },
-  closeButtonText: { color: PAPER, fontSize: 14, fontWeight: "800" },
+  title: { color: PAPER, fontSize: 26, fontWeight: "800", letterSpacing: -0.4 },
+  subtitle: { color: "rgba(247,250,252,0.6)", fontSize: 13, fontWeight: "700", marginTop: 2 },
+  closeButton: { width: 40, height: 40, borderRadius: 20, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", alignItems: "center", justifyContent: "center", backgroundColor: "rgba(247,250,252,0.08)" },
+  closeButtonText: { color: PAPER, fontSize: 16, fontWeight: "800" },
   body: { flex: 1, width: "100%" },
   bodyContent: { paddingBottom: 14 },
-  previewCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 16, borderWidth: 1, borderColor: "rgba(132,191,208,0.32)", backgroundColor: "rgba(247,250,252,0.07)", paddingVertical: 10, paddingHorizontal: 12, marginTop: 4 },
-  previewMeta: { flex: 1, gap: 3 },
-  previewValue: { color: PAPER, fontSize: 15, fontWeight: "800", letterSpacing: 0.4 },
-  previewLabel: { color: "rgba(247,250,252,0.62)", fontSize: 10, fontWeight: "600", lineHeight: 13 },
-  sectionTitle: { color: PAPER, fontSize: 13, fontWeight: "800", marginTop: 16, marginBottom: 8, letterSpacing: 0.2 },
+  previewCard: { flexDirection: "row", alignItems: "center", gap: 14, borderRadius: 16, borderWidth: 1, borderColor: "rgba(132,191,208,0.32)", backgroundColor: "rgba(247,250,252,0.07)", paddingVertical: 12, paddingHorizontal: 14, marginTop: 4 },
+  previewMeta: { flex: 1, gap: 8 },
+  previewColorRow: { flexDirection: "row", alignItems: "center", gap: 8 },
+  previewDot: { width: 16, height: 16, borderRadius: 8, borderWidth: 1, borderColor: "rgba(247,250,252,0.45)" },
+  previewValue: { color: PAPER, fontSize: 18, fontWeight: "800", letterSpacing: 0.2 },
+  previewLabel: { color: "rgba(247,250,252,0.88)", fontSize: 16, fontWeight: "700", lineHeight: 21 },
+  sectionTitle: { color: PAPER, fontSize: 16, fontWeight: "800", marginTop: 18, marginBottom: 10, letterSpacing: 0.2 },
   swatchGrid: { flexDirection: "row", flexWrap: "wrap", gap: 8 },
-  swatchCell: { width: "17.5%", alignItems: "center", gap: 4, borderRadius: 12, borderWidth: 1, borderColor: "transparent", paddingVertical: 6 },
-  swatchCellSelected: { borderColor: "rgba(34,211,238,0.9)", backgroundColor: "rgba(34,211,238,0.10)" },
-  swatch: { width: 34, height: 34, borderRadius: 17, borderWidth: 1, borderColor: "rgba(247,250,252,0.35)" },
+  swatchCell: { width: "17.5%", alignItems: "center", gap: 5, borderRadius: 12, borderWidth: 1, borderColor: "transparent", paddingVertical: 7 },
+  swatchCellSelected: { borderColor: "rgba(34,211,238,0.9)", backgroundColor: "rgba(34,211,238,0.12)" },
+  swatch: { width: 38, height: 38, borderRadius: 19, borderWidth: 1, borderColor: "rgba(247,250,252,0.35)" },
   swatchSelected: { borderWidth: 2.5, borderColor: "#22D3EE" },
-  swatchName: { color: "rgba(247,250,252,0.7)", fontSize: 9.5, fontWeight: "700" },
-  swatchNameSelected: { color: PAPER },
+  swatchName: { color: "rgba(247,250,252,0.82)", fontSize: 13, fontWeight: "700" },
+  swatchNameSelected: { color: PAPER, fontWeight: "800" },
   hexRow: { flexDirection: "row", gap: 8, marginTop: 10 },
   hexInput: { flex: 1, minHeight: 40, borderRadius: 10, borderWidth: 1, borderColor: "rgba(132,191,208,0.5)", backgroundColor: "rgba(247,250,252,0.10)", color: PAPER, fontSize: 14, fontWeight: "700", letterSpacing: 1, paddingHorizontal: 12 },
   hexButton: { minHeight: 40, minWidth: 62, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
   hexButtonText: { color: INK, fontSize: 13, fontWeight: "800" },
   hexError: { color: "#FF9B9B", fontSize: 10.5, fontWeight: "700", marginTop: 6 },
   scaleRow: { flexDirection: "row", alignItems: "center", gap: 10 },
-  stepButton: { width: 52, height: 46, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.6)", backgroundColor: "rgba(247,250,252,0.10)" },
-  stepButtonText: { color: PAPER, fontSize: 22, fontWeight: "800", lineHeight: 24 },
-  scaleValueBox: { flex: 1, height: 46, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(34,211,238,0.14)", borderWidth: 1, borderColor: "rgba(34,211,238,0.55)" },
-  scaleValue: { color: "#E6FBFF", fontSize: 17, fontWeight: "800" },
-  scaleHint: { color: "rgba(247,250,252,0.55)", fontSize: 9, fontWeight: "700", marginTop: 1 },
-  presetRow: { flexDirection: "row", gap: 7, marginTop: 8 },
-  presetChip: { flex: 1, minHeight: 34, borderRadius: 10, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.45)", backgroundColor: "rgba(247,250,252,0.06)" },
+  stepButton: { width: 56, height: 52, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.6)", backgroundColor: "rgba(247,250,252,0.10)" },
+  stepButtonText: { color: PAPER, fontSize: 24, fontWeight: "800", lineHeight: 26 },
+  scaleValueBox: { flex: 1, height: 52, borderRadius: 12, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(34,211,238,0.14)", borderWidth: 1, borderColor: "rgba(34,211,238,0.55)" },
+  scaleValue: { color: "#E6FBFF", fontSize: 21, fontWeight: "800" },
+  scaleHint: { color: "rgba(247,250,252,0.72)", fontSize: 12, fontWeight: "700", marginTop: 1 },
+  presetRow: { flexDirection: "row", gap: 8, marginTop: 10 },
+  presetChip: { flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.45)", backgroundColor: "rgba(247,250,252,0.06)" },
   presetChipSelected: { borderColor: "rgba(34,211,238,0.9)", backgroundColor: "rgba(34,211,238,0.2)" },
-  presetChipText: { color: "rgba(247,250,252,0.72)", fontSize: 11, fontWeight: "800" },
+  presetChipText: { color: "rgba(247,250,252,0.85)", fontSize: 15, fontWeight: "800" },
   presetChipTextSelected: { color: "#E6FBFF" },
-  note: { color: "rgba(247,250,252,0.5)", fontSize: 10, fontWeight: "600", lineHeight: 14, marginTop: 14 },
-  tipButton: { minHeight: 44, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.55)", backgroundColor: "rgba(247,250,252,0.08)" },
-  tipButtonText: { color: PAPER, fontSize: 13, fontWeight: "800" },
-  tipHint: { color: "rgba(247,250,252,0.5)", fontSize: 10, fontWeight: "600", lineHeight: 14, marginTop: 6 },
-  footer: { width: "100%", paddingTop: 8, gap: 6, alignItems: "center" },
-  backButton: { width: "100%", minHeight: 48, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
-  backButtonText: { color: INK, fontSize: 15, fontWeight: "800" },
-  creditRow: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 4 },
-  credit: { color: "rgba(247,250,252,0.82)", fontSize: 14, fontWeight: "800", letterSpacing: 0.4 },
+  note: { color: "rgba(247,250,252,0.5)", fontSize: 12, fontWeight: "600", lineHeight: 16, marginTop: 14 },
+  tipButton: { minHeight: 50, borderRadius: 12, alignItems: "center", justifyContent: "center", borderWidth: 1, borderColor: "rgba(132,191,208,0.55)", backgroundColor: "rgba(247,250,252,0.08)" },
+  tipButtonText: { color: PAPER, fontSize: 16, fontWeight: "800" },
+  tipHint: { color: "rgba(247,250,252,0.5)", fontSize: 12, fontWeight: "600", lineHeight: 16, marginTop: 6 },
+  footer: { width: "100%", paddingTop: 10, gap: 8, alignItems: "center" },
+  backButton: { width: "100%", minHeight: 54, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
+  backButtonText: { color: INK, fontSize: 17, fontWeight: "800" },
+  creditRow: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "center", paddingTop: 4 },
+  credit: { color: "rgba(247,250,252,0.86)", fontSize: 15, fontWeight: "800", letterSpacing: 0.4, textAlign: "center" },
   feedbackButton: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: "rgba(34,211,238,0.55)", backgroundColor: "rgba(34,211,238,0.12)" },
   feedbackButtonText: { color: "#E6FBFF", fontSize: 11.5, fontWeight: "700" },
   modalBackdrop: { flex: 1, backgroundColor: "rgba(4,10,18,0.72)", alignItems: "center", justifyContent: "center", paddingHorizontal: 20 },

@@ -56,13 +56,12 @@ const MAIN_ACTIVITY_SNIPPET = `
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    overridePendingTransition(0, 0)
+    overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
     resolveOverlayLaunch(forceOverlay = false)
   }
 
   override fun onResume() {
     super.onResume()
-    overridePendingTransition(0, 0)
     window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.parseColor("#0D1B2A")))
     resolveOverlayLaunch(forceOverlay = false)
   }
@@ -72,6 +71,7 @@ const MAIN_ACTIVITY_SNIPPET = `
     OverlayModule.attachActivity(this)
     if (OverlayModule.consumeSettingsRequest()) {
       OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+      overridePendingTransition(android.R.anim.fade_in, android.R.anim.fade_out)
       // Nothing of the overlay may stay on top of the settings screen.
       OverlayService.suspendIfRunning(this)
       return
