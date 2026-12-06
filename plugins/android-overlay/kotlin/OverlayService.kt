@@ -451,7 +451,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
 
         // v3.4: the "360도" label is gone — the bar is only the chips it acts on, one compact row.
-        val hideChip = makeChip("숨김") { suspendOverlay() }
+        val hideChip = makeChip("숨김") { hideOverlayWindows() }
         val gearChip = makeChip("⚙️") { openSettingsScreen() }
         val closeChip = makeChip("✕") { exitApp() }
         val lock = makeChip("잠금") { toggleLock() }
