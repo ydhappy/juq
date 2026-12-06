@@ -27,7 +27,7 @@ Expo Go 및 관리형 JavaScript 앱만으로는 이 Android 시스템 창·백�
 
 ### 빌드·배포
 
-`.github/workflows/android-apk.yml`이 `ubuntu-latest`에서 JDK 17 + Android SDK로 `expo prebuild` → `./gradlew assembleRelease`를 실행하고, CI에서 생성한 릴리스 키(`keytool`)로 `zipalign`·`apksigner` 서명한 APK를 GitHub Release에 게시한다. `EXPO_TOKEN`은 필요하지 않다. CI 자산 이름은 워크플로의 `APK_NAME`(현재 `juq-360-release.apk`)을 따르며, `package.json`·README의 로컬 빌드는 `angle360.apk`를 쓴다.
+`.github/workflows/android-apk.yml`이 `ubuntu-latest`에서 JDK 17 + Android SDK로 `expo prebuild` → `./gradlew assembleRelease`를 실행하고, CI에서 생성한 릴리스 키(`keytool`)로 `zipalign`·`apksigner` 서명한 APK를 GitHub Release에 게시한다. `EXPO_TOKEN`은 필요하지 않다. CI 자산 이름은 워크플로의 `APK_NAME`(현재 `angle360.apk`)을 따르며, `package.json`·README의 로컬 빌드도 같은 이름을 쓴다. v3.5.1부터는 릴리스 서명이 v1·v2·v3 스킴을 모두 포함하고, CI는 `apksigner verify`로 릴리스 키(`CN=yudami`) 서명을 확인한다.
 
 APK는 Android 13(API 33) 이상 + `arm64-v8a` 전용이며, `expo-build-properties`로 R8 코드·리소스 축소를 켜고 `packagingOptions.jniLibs.useLegacyPackaging`으로 `.so`를 압축 저장한다. R8이 리플렉션 호출되는 RN 브리지(`OverlayModule`, `OverlayPackage`)를 지우지 않게 `extraProguardRules`에 `-keep class com.app.juq.** { *; }` 등이 들어간다. 오버레이는 브로드캐스트 리시버를 등록하지 않으므로 Android 13의 `RECEIVER_NOT_EXPORTED` 규칙과는 무관하다(서비스·`PendingIntent`만 사용, `PendingIntent` 플래그는 `FLAG_IMMUTABLE`).
 

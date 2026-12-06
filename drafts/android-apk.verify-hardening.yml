@@ -1,3 +1,14 @@
+# 360도 APK 워크플로 추가 보완본 (선택 적용)
+#
+# 2026-12-06에 이미 적용된 것: 서명 확인 문자열 `CN=yudami`, 릴리스 본문 파일명 `angle360.apk`·서명 스킴 표기.
+# 이 파일에만 남아 있는 보완(적용하면 더 좋음, 빌드에는 영향 없음):
+#   1) `Create release signing keystore` 단계에 빈 JUQ_KEYSTORE_BASE64 가드 (0바이트 키스토어 방지)
+#   2) 서명 확인을 하드코딩 문자열 대신 키스토어 실제 인증서(Owner DN)와 비교
+#   3) 재서명 경로의 `zipalign -f -p 4` → `zipalign -f -P 16` (Android 15+ 16KB 페이지 정렬)
+#   4) 릴리스 검증에 sha256·`zipalign -c -P 16` 기록
+#
+# 적용 방법: GitHub 웹 편집기에서 이 파일 내용을 `.github/workflows/android-apk.yml`로 옮기거나,
+# `workflows` 권한이 있는 토큰으로 `git push` 한다. (GitHub App 토큰은 workflow 파일 push가 거부됨)
 name: Build Android APK
 
 on:
