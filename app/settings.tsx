@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
+import { AppState, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
 import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
 
 import { ScreenContainer } from "@/components/screen-container";
@@ -139,9 +139,17 @@ export default function SettingsScreen() {
     const sub = subscribeOverlayState((partial) => {
       if (mounted) setOverlayState((prev) => ({ ...prev, ...partial }));
     });
+    const appStateSub = AppState.addEventListener("change", (nextState) => {
+      if (nextState === "active" && mounted) {
+        void getOverlayState().then((state) => {
+          if (mounted) setOverlayState(state);
+        });
+      }
+    });
     return () => {
       mounted = false;
       sub?.remove();
+      appStateSub.remove();
     };
   }, []);
 
@@ -189,19 +197,16 @@ export default function SettingsScreen() {
     );
   }, []);
 
-  // '오버레이로 돌아가기'와 Android 뒤로가기: 네이티브가 앱을 뒤로 보낸 뒤, 설정 화면이 가라앉으면
-  // 오버레이를 다시 띄운다(v3.5, M-6). 순서를 바꿔 JS에서 재우면 각도기가 설정 화면 위로 한 프레임 보인다.
+  // '오버레이 실행' / '오버레이로 돌아가기'와 Android 뒤로가기:
+  // 설정 화면을 뒤로 내린 뒤(MainActivity.onStop → flushDeferredShow) 오버레이를 안정적으로 띄운다.
   const leave = useCallback(async () => {
     if (!overlayState.permission) {
       await requestOverlayPermission();
       setOverlayState(await getOverlayState());
       return;
     }
-    const moved = await moveTaskToBack();
-    if (!moved) {
-      await startSystemOverlay();
-      setOverlayState(await getOverlayState());
-    }
+    await startSystemOverlay();
+    await moveTaskToBack();
   }, [overlayState.permission]);
 
   const handleEnableOverlay = useCallback(async () => {
@@ -369,14 +374,16 @@ export default function SettingsScreen() {
 
           <Text style={styles.note}>
             {loaded
-              ? "설정은 누르는 즉시 저장됩니다. '오버레이로 돌아가기'를 누르면 바뀐 설정으로 오버레이가 다시 나타나고, ✕를 누르면 앱이 완전히 종료됩니다."
+              ? "설정은 누르는 즉시 저장됩니다. 아래 '오버레이 실행'을 누르면 지도 위에 각도기가 뜨고, ✕를 누르면 앱이 완전히 종료됩니다."
               : "저장된 설정을 불러오는 중입니다…"}
           </Text>
         </ScrollView>
 
         <View style={styles.footer}>
           <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}>
-            <Text style={styles.backButtonText}>오버레이로 돌아가기</Text>
+            <Text style={styles.backButtonText}>
+              {!overlayState.permission ? "오버레이 권한 켜기" : overlayState.running ? "오버레이로 돌아가기" : "오버레이 실행"}
+            </Text>
           </Pressable>
           <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
         </View>

@@ -66,13 +66,9 @@ const MAIN_ACTIVITY_SNIPPET = `
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    // v3.5.4: 홈/최근 앱(실행된 앱들)으로 나가면 설정 팁을 닫고 앱 화면도 즉시 숨김 처리한다.
+    // v3.5.5: 홈/최근 앱으로 나가면 설정 화면에서 띄운 사용 팁만 정리한다.
     try {
       OverlayService.dismissTipIfShown(this)
-      if (OverlayModule.settingsScreenActive) {
-        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
-      }
-      moveTaskToBack(true)
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "onUserLeaveHint", error)
     }
@@ -101,30 +97,10 @@ const MAIN_ACTIVITY_SNIPPET = `
     try {
       // The module closes the app task through this reference (✕ on the bar and on the settings screen).
       OverlayModule.attachActivity(this)
-      if (OverlayModule.consumeSettingsRequest()) {
-        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
-        // Nothing of the overlay may stay on top of the settings screen.
-        OverlayService.suspendIfRunning(this)
-        return
-      }
-      if (!forceOverlay && OverlayModule.settingsScreenActive) {
-        OverlayService.suspendIfRunning(this)
-        return
-      }
-      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
-      if (!Settings.canDrawOverlays(this)) {
-        // v3.5.4: 실행화면 삭제 — 오버레이를 띄울 수 없으면 곧바로 설정 화면을 열어 권한·사용팁을 안내한다.
-        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
-        requestOverlayPermissionOnce()
-        return
-      }
-      startProtractorOverlay()
-      // v3.5.4: 실행 시 앱 화면이 먼저 보이지 않도록 즉시 뒤로 내려 오버레이만 유지한다.
-      try {
-        moveTaskToBack(true)
-      } catch (error: Throwable) {
-        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
-      }
+      OverlayModule.consumeSettingsRequest()
+      // v3.5.5: 첫 화면은 항상 설정 화면으로 열고, 사용자가 '오버레이 실행'을 누를 때만 오버레이를 띄운다.
+      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+      OverlayService.suspendIfRunning(this)
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "resolveOverlayLaunch", error)
     }

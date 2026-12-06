@@ -912,7 +912,8 @@ class OverlayService : Service(), OverlayView.Listener {
         // adding a full screen window while the activity is being torn down is the one interaction
         // between the tip and the launch that is worth avoiding altogether.
         Handler(Looper.getMainLooper()).postDelayed({
-            if (!isRunning || tipAttached || !tipOffered) return@postDelayed
+            if (!isRunning || isSuspended || !protractorAttached || tipAttached || !tipOffered) return@postDelayed
+            if (OverlayModule.settingsScreenActive) return@postDelayed
             if (OverlayPrefs.tipDismissed(this)) return@postDelayed
             showTip()
         }, TIP_SHOW_DELAY_MS)
