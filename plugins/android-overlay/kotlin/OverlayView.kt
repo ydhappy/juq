@@ -398,16 +398,17 @@ class OverlayView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, radius, ringPaint)
     }
 
-    /** The 120° three-sector guide is always on in v3. */
+    /** The 120° three-sector guide rotates with Pin 1 (0° when Pin 1 is off). */
     private fun drawSectors(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        val baseAngle = readings[0] ?: 0f
         sectorPaint.strokeWidth = dp(3.2f)
         sectorPaint.color = Color.argb(70, 13, 27, 42)
         val rect = RectF(cx - radius * 0.9f, cy - radius * 0.9f, cx + radius * 0.9f, cy + radius * 0.9f)
         for (sector in 0 until 3) {
-            canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
+            canvas.drawArc(rect, -90f + baseAngle + sector * 120f, 120f, false, sectorPaint)
         }
-        for (angle in intArrayOf(0, 120, 240)) {
-            val radians = Math.toRadians(angle.toDouble())
+        for (offset in intArrayOf(0, 120, 240)) {
+            val radians = Math.toRadians((baseAngle + offset).toDouble())
             val x = cx + radius * sin(radians).toFloat()
             val y = cy - radius * cos(radians).toFloat()
             canvas.drawLine(cx, cy, x, y, sectorPaint)
@@ -416,10 +417,10 @@ class OverlayView(context: Context) : View(context) {
         sectorPaint.strokeWidth = dp(1.6f)
         sectorPaint.color = alphaColor(accentColor, 170)
         for (sector in 0 until 3) {
-            canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
+            canvas.drawArc(rect, -90f + baseAngle + sector * 120f, 120f, false, sectorPaint)
         }
-        for (angle in intArrayOf(0, 120, 240)) {
-            val radians = Math.toRadians(angle.toDouble())
+        for (offset in intArrayOf(0, 120, 240)) {
+            val radians = Math.toRadians((baseAngle + offset).toDouble())
             val x = cx + radius * sin(radians).toFloat()
             val y = cy - radius * cos(radians).toFloat()
             canvas.drawLine(cx, cy, x, y, sectorPaint)
@@ -469,7 +470,7 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawLine(startX, startY, endX, endY, tickPaint)
 
             if (isMajor) {
-                val label = if (degree == 0) "북·0" else degree.toString()
+                val label = degree.toString()
                 textPaint.textSize = sp((if (isCardinal) 11f else 9.5f) * textScale)
                 val labelRadius = radius - dp(if (isCardinal) 30f else 26f)
                 val labelX = cx + labelRadius * sinValue
@@ -660,18 +661,26 @@ class OverlayView(context: Context) : View(context) {
         }
     }
 
-    /** Draws text with a thin dark outline so a light accent stays readable on a light map. */
+    /** Draws crisp outlined text so scaled numbers stay sharp on any background. */
     private fun drawOutlinedText(canvas: Canvas, text: String, x: Float, y: Float, color: Int) {
         val previousColor = textPaint.color
-        textPaint.color = Color.argb(120, 13, 27, 42)
-        val offset = dp(1.1f)
-        canvas.drawText(text, x - offset, y, textPaint)
-        canvas.drawText(text, x + offset, y, textPaint)
-        canvas.drawText(text, x, y - offset, textPaint)
-        canvas.drawText(text, x, y + offset, textPaint)
+        val previousStyle = textPaint.style
+        val previousStroke = textPaint.strokeWidth
+        textPaint.isAntiAlias = true
+        textPaint.isSubpixelText = true
+        textPaint.isLinearText = true
+        textPaint.style = Paint.Style.STROKE
+        textPaint.strokeJoin = Paint.Join.ROUND
+        textPaint.strokeCap = Paint.Cap.ROUND
+        textPaint.strokeWidth = dp(2.4f) * textScale.coerceIn(1f, 1.4f)
+        textPaint.color = Color.argb(185, 13, 27, 42)
+        canvas.drawText(text, x, y, textPaint)
+        textPaint.style = Paint.Style.FILL
         textPaint.color = color
         canvas.drawText(text, x, y, textPaint)
         textPaint.color = previousColor
+        textPaint.style = previousStyle
+        textPaint.strokeWidth = previousStroke
     }
 
     // ---------------------------------------------------------------- touch

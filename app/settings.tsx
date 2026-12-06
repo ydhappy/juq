@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { BackHandler, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
+import { BackHandler, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
 
 import { ScreenContainer } from "@/components/screen-container";
@@ -48,30 +48,33 @@ function pointAt(cx: number, cy: number, radius: number, angle: number) {
   return { x: cx + radius * Math.sin(radians), y: cy - radius * Math.cos(radians) };
 }
 
-/** Small live preview of what the native overlay draws with the chosen colour and text scale. */
+/** Small live preview synced with the native Kotlin overlay: 0°, Pin 1-anchored 120° guide, Pin 1/2 colours. */
 function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
   const size = 168;
   const center = size / 2;
   const radius = center - 6;
-  const ticks = useMemo(() => Array.from({ length: 36 }, (_, index) => index * 10), []);
+  const ticks = useMemo(() => Array.from({ length: 72 }, (_, index) => index * 5), []);
   const readings = useMemo(() => [40, 210], []);
+  const pinColors = ["#FF4D4F", "#2E7CF6"];
+  const guideBase = readings[0];
 
   return (
     <Svg width={size} height={size} viewBox={`0 0 ${size} ${size}`}>
       <Circle cx={center} cy={center} r={radius} fill="transparent" stroke={accentColor} strokeWidth={2} strokeOpacity={0.9} />
-      <Circle cx={center} cy={center} r={radius * 0.9} fill="transparent" stroke={accentColor} strokeWidth={1} strokeOpacity={0.55} strokeDasharray="4 3" />
-      {[0, 120, 240].map((angle) => {
-        const end = pointAt(center, center, radius * 0.9, angle);
-        return <Line key={`sector-${angle}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={accentColor} strokeWidth={1} strokeOpacity={0.55} strokeDasharray="4 3" />;
+      <Circle cx={center} cy={center} r={radius * 0.9} fill="transparent" stroke={accentColor} strokeWidth={1} strokeOpacity={0.65} />
+      {[0, 120, 240].map((offset) => {
+        const end = pointAt(center, center, radius, guideBase + offset);
+        return <Line key={`sector-${offset}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={accentColor} strokeWidth={1.2} strokeOpacity={0.65} />;
       })}
       {ticks.map((angle) => {
         const isMajor = angle % 30 === 0;
+        const isMedium = angle % 10 === 0;
         const outer = pointAt(center, center, radius, angle);
-        const inner = pointAt(center, center, radius - (isMajor ? 12 : 6), angle);
-        return <Line key={`tick-${angle}`} x1={outer.x} y1={outer.y} x2={inner.x} y2={inner.y} stroke={accentColor} strokeWidth={isMajor ? 1.6 : 0.8} strokeOpacity={isMajor ? 0.95 : 0.6} />;
+        const inner = pointAt(center, center, radius - (isMajor ? 11 : isMedium ? 7 : 4), angle);
+        return <Line key={`tick-${angle}`} x1={outer.x} y1={outer.y} x2={inner.x} y2={inner.y} stroke={accentColor} strokeWidth={isMajor ? 1.5 : isMedium ? 1 : 0.6} strokeOpacity={isMajor ? 0.95 : 0.6} />;
       })}
       {[0, 90, 180, 270].map((angle) => {
-        const label = angle === 0 ? "북·0" : `${angle}`;
+        const label = `${angle}`;
         const spot = pointAt(center, center, radius - 22, angle);
         return (
           <SvgText key={`label-${angle}`} x={spot.x} y={spot.y + 3} fill={accentColor} fontSize={9 * textScale} fontWeight="700" textAnchor="middle">
@@ -80,26 +83,21 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
         );
       })}
       {readings.map((angle, index) => {
-        const end = pointAt(center, center, radius * 0.94, angle);
+        const end = pointAt(center, center, radius * 0.92, angle);
+        const color = pinColors[index] ?? accentColor;
         return (
-          <Line key={`reading-${angle}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={accentColor} strokeWidth={index === 0 ? 3 : 2} strokeOpacity={index === 0 ? 1 : 0.75} strokeLinecap="round" />
+          <Line key={`reading-${angle}`} x1={center} y1={center} x2={end.x} y2={end.y} stroke={color} strokeWidth={index === 0 ? 2.6 : 2} strokeLinecap="round" />
         );
       })}
       {readings.map((angle, index) => {
-        const end = pointAt(center, center, radius * 0.94, angle);
+        const end = pointAt(center, center, radius * 0.92, angle);
+        const color = pinColors[index] ?? accentColor;
         return (
-          <Circle key={`cap-${angle}`} cx={end.x} cy={end.y} r={8} fill={accentColor} stroke={INK} strokeWidth={1} />
+          <Circle key={`dot-${angle}`} cx={end.x} cy={end.y} r={index === 0 ? 4.2 : 3.5} fill={color} stroke={PAPER} strokeWidth={1.2} />
         );
       })}
-      {readings.map((angle, index) => {
-        const end = pointAt(center, center, radius * 0.94, angle);
-        return (
-          <SvgText key={`cap-num-${angle}`} x={end.x} y={end.y + 3} fill={INK} fontSize={8.5 * textScale} fontWeight="800" textAnchor="middle">
-            {index + 1}
-          </SvgText>
-        );
-      })}
-      <Circle cx={center} cy={center} r={5} fill={accentColor} fillOpacity={0.3} stroke={INK} strokeWidth={1} strokeOpacity={0.3} />
+      <Circle cx={center} cy={center} r={2.5} fill={accentColor} fillOpacity={0.3} />
+      <Circle cx={center} cy={center} r={10} fill="transparent" stroke={accentColor} strokeOpacity={0.47} strokeWidth={1} />
     </Svg>
   );
 }
@@ -107,17 +105,12 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
 export default function SettingsScreen() {
   const router = useRouter();
   const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_OVERLAY_SETTINGS);
-  const [loaded, setLoaded] = useState(false);
-  const [feedbackOpen, setFeedbackOpen] = useState(false);
-  const [feedbackText, setFeedbackText] = useState("");
-  const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void getOverlaySettings().then((stored) => {
       if (!mounted) return;
       setSettings(stored);
-      setLoaded(true);
     });
     return () => {
       mounted = false;
@@ -147,28 +140,6 @@ export default function SettingsScreen() {
   const reopenTips = useCallback(async () => {
     await showOverlayTips();
   }, []);
-
-  const submitFeedback = useCallback(async () => {
-    const trimmed = feedbackText.trim();
-    if (!trimmed) {
-      setFeedbackError("내용을 입력해 주세요.");
-      return;
-    }
-    const now = new Date();
-    const pad = (n: number) => String(n).padStart(2, "0");
-    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
-    const filename = `feedback/msg-${stamp}.txt`;
-    const body = `${trimmed}\n\n---\n작성 시각: ${now.toISOString()}\n버전: 3.6.4\n`;
-    const url = `https://github.com/ydhappy/juq/new/main?filename=${encodeURIComponent(filename)}&value=${encodeURIComponent(body)}`;
-    try {
-      await Linking.openURL(url);
-      setFeedbackText("");
-      setFeedbackError(null);
-      setFeedbackOpen(false);
-    } catch {
-      setFeedbackError("GitHub 페이지를 열 수 없습니다.");
-    }
-  }, [feedbackText]);
 
   // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
   const leave = useCallback(async () => {
@@ -212,10 +183,7 @@ export default function SettingsScreen() {
       <View style={styles.screen}>
         <View style={styles.header}>
           <View style={styles.headerRow}>
-            <View>
-              <Text style={styles.title}>360도 설정</Text>
-              <Text style={styles.subtitle}>각도기 오버레이 표시 방식</Text>
-            </View>
+            <Text style={styles.title}>360도 설정</Text>
             <Pressable
               onPress={() => void closeApp()}
               accessibilityRole="button"
@@ -231,14 +199,11 @@ export default function SettingsScreen() {
           <View style={styles.previewCard}>
             <OverlayPreview accentColor={settings.accentColor} textScale={settings.textScale} />
             <View style={styles.previewMeta}>
-              <Text style={styles.previewValue}>{settings.accentColor}</Text>
-              <Text style={styles.previewLabel}>120° 가이드 · 눈금 · 숫자 · 각도선 통일</Text>
               <Text style={styles.previewLabel}>글자 크기 {textScaleLabel}</Text>
             </View>
           </View>
 
-          <Text style={styles.sectionTitle}>숫자 · 원 · 눈금 · 선 색상</Text>
-          <View style={styles.swatchGrid}>
+          <View style={[styles.swatchGrid, { marginTop: 14 }]}>
             {PALETTE.map((colorValue) => {
               const selected = colorValue.toUpperCase() === settings.accentColor.toUpperCase();
               return (
@@ -298,12 +263,6 @@ export default function SettingsScreen() {
           >
             <Text style={styles.tipButtonText}>사용 팁 다시 보기</Text>
           </Pressable>
-
-          <Text style={styles.note}>
-            {loaded
-              ? "설정은 누르는 즉시 저장됩니다. '오버레이로 돌아가기'를 누르면 바뀐 설정으로 오버레이가 다시 나타나고, ✕를 누르면 앱이 완전히 종료됩니다."
-              : "저장된 설정을 불러오는 중입니다…"}
-          </Text>
         </ScrollView>
 
         <View style={styles.footer}>
@@ -312,47 +271,9 @@ export default function SettingsScreen() {
           </Pressable>
           <View style={styles.creditRow}>
             <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
-            <Pressable
-              onPress={() => {
-                setFeedbackError(null);
-                setFeedbackOpen(true);
-              }}
-              style={({ pressed }) => [styles.feedbackButton, pressed && styles.pressed]}
-            >
-              <Text style={styles.feedbackButtonText}>제작자에게 하고 싶은 말</Text>
-            </Pressable>
           </View>
         </View>
       </View>
-
-      <Modal visible={feedbackOpen} transparent animationType="fade" onRequestClose={() => setFeedbackOpen(false)}>
-        <View style={styles.modalBackdrop}>
-          <View style={styles.modalCard}>
-            <Text style={styles.modalTitle}>제작자에게 하고 싶은 말</Text>
-            <TextInput
-              value={feedbackText}
-              onChangeText={(v) => {
-                setFeedbackText(v);
-                setFeedbackError(null);
-              }}
-              placeholder="의견이나 요청 사항을 적어 주세요."
-              placeholderTextColor="#7A8A99"
-              multiline
-              textAlignVertical="top"
-              style={styles.modalInput}
-            />
-            {feedbackError ? <Text style={styles.hexError}>{feedbackError}</Text> : null}
-            <View style={styles.modalActions}>
-              <Pressable onPress={() => setFeedbackOpen(false)} style={({ pressed }) => [styles.modalCancelBtn, pressed && styles.pressed]}>
-                <Text style={styles.modalCancelText}>취소</Text>
-              </Pressable>
-              <Pressable onPress={() => void submitFeedback()} style={({ pressed }) => [styles.modalSubmitBtn, pressed && styles.pressed]}>
-                <Text style={styles.modalSubmitText}>저장</Text>
-              </Pressable>
-            </View>
-          </View>
-        </View>
-      </Modal>
     </ScreenContainer>
   );
 }

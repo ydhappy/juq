@@ -451,6 +451,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
 
         // v3.4: the "360도" label is gone — the bar is only the chips it acts on, one compact row.
+        val hideChip = makeChip("숨김") { suspendOverlay() }
         val gearChip = makeChip("⚙️") { openSettingsScreen() }
         val closeChip = makeChip("✕") { exitApp() }
         val lock = makeChip("잠금") { toggleLock() }
@@ -478,6 +479,7 @@ class OverlayService : Service(), OverlayView.Listener {
         }
         row.addView(clear)
         row.addView(lock)
+        row.addView(hideChip)
         row.addView(gearChip)
         row.addView(closeChip)
 
@@ -885,15 +887,13 @@ class OverlayService : Service(), OverlayView.Listener {
         val minimum = dp(180f)
         val maximum = min(screenWidth, screenHeight) - dp(8f)
         val next = sizePx.coerceIn(minimum, max(minimum, maximum))
-        // The point of the dial that sits between the fingers stays under them while it grows or
-        // shrinks, so the dial zooms in place instead of jumping its centre to the touch point.
-        val fracX = anchorFracX.coerceIn(0f, 1f)
-        val fracY = anchorFracY.coerceIn(0f, 1f)
-        val nextX = (anchorRawX - fracX * next).roundToInt()
-        val nextY = (anchorRawY - fracY * next).roundToInt()
+        // Keep the dial's centre fixed while zooming so pinching never drags the overlay.
+        val centerX = params.x + params.width / 2f
+        val centerY = params.y + params.height / 2f
+        val nextX = (centerX - next / 2f).roundToInt()
+        val nextY = (centerY - next / 2f).roundToInt()
         val sizeChanged = abs(next - this.sizePx) >= 2
-        val moved = abs(nextX - params.x) >= 1 || abs(nextY - params.y) >= 1
-        if (!sizeChanged && !moved) return
+        if (!sizeChanged) return
         val margin = dp(4f)
         this.sizePx = next
         params.width = next

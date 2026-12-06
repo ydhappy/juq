@@ -85,11 +85,7 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
             Handler(Looper.getMainLooper()).post {
                 val activity = activityRef?.get() ?: return@post
                 activityRef = null
-                // Finish the whole task and drop its entry from the recent-apps list.
-                try {
-                    activity.finishAndRemoveTask()
-                } catch (_: Exception) {
-                }
+                // Finish the activity cleanly while keeping it in the recent-apps list.
                 try {
                     activity.finishAffinity()
                 } catch (_: Exception) {
