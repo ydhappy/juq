@@ -109,6 +109,12 @@ class OverlayService : Service(), OverlayView.Listener {
         const val WATCHDOG_INTERVAL_MS = 3_000L
 
         /**
+         * Attach levels, tried in order (v3.5.3): the v3.5 window, then the exact v3.4 window, then a
+         * minimal one. A device that rejects one geometry still gets its dial.
+         */
+        val ATTACH_MODES = intArrayOf(0, 1, 2)
+
+        /**
          * Last failure seen while starting the overlay (v3.5.1). It is written into the persistent
          * notification and reported to JS, so a device that could not show the dial says why instead
          * of looking like the app simply closed itself.
@@ -235,8 +241,21 @@ class OverlayService : Service(), OverlayView.Listener {
     /** ACTION_START arrived while the settings screen was still in front (M-6). */
     private var deferredShow: Boolean = false
 
-    /** One retry with the plain v3.4 geometry after a failure (v3.5.1). */
-    private var safeMode: Boolean = false
+    /**
+     * Which geometry the dial window is built with (v3.5.3).
+     *
+     * 0 = v3.5 geometry (touch padding + system-bar insets), 1 = the exact v3.4 window (dial only,
+     * `resources.displayMetrics`, no insets), 2 = a minimal window (fresh view, no layout flags).
+     * A failing level moves to the next one, and only when every level failed is the overlay
+     * reported as not running.
+     */
+    private var attachMode: Int = 0
+
+    /** The lowest level that actually put the dial on screen, so a re-attach does not repeat it. */
+    private var preferredAttachMode: Int = 0
+
+    /** The level the current [protractorParams] was built with. */
+    private var builtAttachMode: Int = 0
 
     /** Set once the control bar could not be built, so a broken bar is not rebuilt every command. */
     private var chipsBroken: Boolean = false
@@ -378,9 +397,13 @@ class OverlayService : Service(), OverlayView.Listener {
             stopSelf()
             return
         }
-        isRunning = true
-        showOverlay()
+        // v3.5.3: "표시 중" is reported only when the dial is really on screen. MainActivity waits for
+        // this flag before it hides the app, so the window is added while the app is still in front —
+        // the exact state v3.4 attached it in — instead of while the task is going to the background.
+        val shown = showOverlay()
+        isRunning = shown
         notifyState()
+        if (!shown) return
         // v3.5.2: from now on the windows are checked, so one that the system removes comes back.
         Handler(Looper.getMainLooper()).removeCallbacks(windowWatchdog)
         Handler(Looper.getMainLooper()).postDelayed(windowWatchdog, WATCHDOG_INTERVAL_MS)
@@ -508,20 +531,88 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun showOverlay(): Boolean {
-        // v3.5.1: a window that cannot be attached on one device must never take the process down.
-        // The first failure is retried once in safe mode (plain v3.4 geometry, no insets).
-        return try {
-            attachOverlay()
-        } catch (error: Throwable) {
-            recordError("창 표시", error)
-            detachWindows()
-            safeMode = true
+        // v3.5.3: every attach level is tried in turn and **no exception is thrown away**. v3.5.2
+        // swallowed the `addView` failure of the dial, so the v3.4 fallback never ran and the toast
+        // had no reason to show ("잠시 후 다시 켜 주세요."). Now the class and message of the real
+        // failure travel to the toast, the notification and the app screen.
+        var lastFailure: Throwable? = null
+        var level = preferredAttachMode.coerceIn(0, ATTACH_MODES.size - 1)
+        while (level < ATTACH_MODES.size) {
+            attachMode = ATTACH_MODES[level]
+            if (protractorParams != null && builtAttachMode != attachMode) {
+                // A window built for another level has the wrong size, padding or flags: build it again.
+                detachWindows()
+                protractorView = null
+                protractorParams = null
+            }
             try {
-                attachOverlay()
-            } catch (second: Throwable) {
-                recordError("창 표시(안전 모드)", second)
-                failOverlay(permissionMissing = false)
-                false
+                if (attachOverlay()) {
+                    preferredAttachMode = attachMode
+                    return true
+                }
+                // False here means the overlay permission is gone; failOverlay() already told why.
+                return false
+            } catch (error: Throwable) {
+                lastFailure = error
+                recordError(if (level == 0) "창 표시" else "창 표시(${modeName(attachMode)})", error)
+                detachWindows()
+                level += 1
+            }
+        }
+        lastFailure?.let { failure ->
+            Log.e(
+                "JuqOverlay",
+                "모든 창 부착 단계 실패 — ${failure.javaClass.name}: ${failure.message ?: "원인 미상"}",
+                failure,
+            )
+        }
+        failOverlay(permissionMissing = !Settings.canDrawOverlays(this))
+        return false
+    }
+
+    private fun modeName(mode: Int): String = when (mode) {
+        1 -> "v3.4 기하"
+        2 -> "최소 창"
+        else -> "기본"
+    }
+
+    /**
+     * Adds one window and reports the real outcome (v3.5.3).
+     *
+     * Returns null when the window is on screen. "Already added" is success — a re-attach race must
+     * not tear the overlay down — and it is decided by the view's parent, not by a flag. Every other
+     * exception is recorded (so [lastError] carries the class and message) and handed back, so the
+     * caller can try the next level instead of silently ending the overlay.
+     */
+    private fun addWindow(
+        label: String,
+        view: View,
+        params: WindowManager.LayoutParams,
+        attempt: Int,
+    ): Throwable? {
+        Log.i(
+            "JuqOverlay",
+            "$label 창 부착 시도 ${attempt + 1}/${ATTACH_MODES.size}: " +
+                "${params.width}x${params.height} @ ${params.x},${params.y} " +
+                "type=${params.type} flags=0x${Integer.toHexString(params.flags)} " +
+                "mode=${modeName(attachMode)}",
+        )
+        return try {
+            windowManager.addView(view, params)
+            Log.i("JuqOverlay", "$label 창 부착 성공 (mode=${modeName(attachMode)})")
+            null
+        } catch (error: Exception) {
+            if (view.parent != null || view.isAttachedToWindow) {
+                Log.w("JuqOverlay", "$label 창은 이미 붙어 있다 — 부착 예외는 무시", error)
+                null
+            } else {
+                recordError("$label 창 부착", error)
+                Log.e(
+                    "JuqOverlay",
+                    "$label 창 부착 실패 (mode=${modeName(attachMode)}): ${error.javaClass.name}: ${error.message}",
+                    error,
+                )
+                error
             }
         }
     }
@@ -551,7 +642,7 @@ class OverlayService : Service(), OverlayView.Listener {
      * running" instead of leaving the app believing the overlay is up (v3.5, M-4).
      */
     private fun attachOverlay(): Boolean {
-        refreshMetrics()
+        refreshMetricsForMode()
         if (!Settings.canDrawOverlays(this)) {
             failOverlay(permissionMissing = true)
             return false
@@ -561,43 +652,45 @@ class OverlayService : Service(), OverlayView.Listener {
         // the view, not the flag, so it is attached again instead of being skipped.
         if (protractorAttached && protractorView?.isAttachedToWindow != true) protractorAttached = false
         if (chipsAttached && chipsView?.isAttachedToWindow != true) chipsAttached = false
-        val protractor = protractorView ?: createProtractorView()
+        val protractor = if (attachMode >= 2) {
+            // Last level: the view that failed twice is thrown away and a plain one is built, in
+            // case the failure was a state the window manager kept on that instance.
+            protractorView = null
+            protractorParams = null
+            createProtractorView()
+        } else {
+            protractorView ?: createProtractorView()
+        }
         val protractorWindowParams = protractorParams
         if (!protractorAttached && protractorWindowParams != null) {
             // Fresh windows and windows coming back from the settings screen both pass here; the
             // view keeps its measured angles and window position while it is detached.
             // Detaching clears the view's listener, so it is restored before it goes back on screen.
             protractor.listener = this
-            protractor.surfacePadding = if (safeMode) 0 else padPx
+            protractor.surfacePadding = if (attachMode == 0) padPx else 0
             protractor.accentColor = accentColor
             protractor.textScale = textScale
             protractor.locked = isLocked
             protractor.alpha = if (isLocked) 0.92f else 1f
-            try {
-                windowManager.addView(protractor, protractorWindowParams)
-                protractorAttached = true
-            } catch (_: Exception) {
-                // v3.5.2: "View has already been added" is not a failure - the dial is on screen.
-                // Testing the view instead of the flag keeps a re-attach race from tearing the
-                // whole overlay down through failOverlay().
-                protractorAttached = protractor.isAttachedToWindow
+            val dialFailure = addWindow("원판", protractor, protractorWindowParams, attachMode)
+            if (dialFailure != null) {
+                protractorAttached = false
+                // v3.5.3: hand the real exception to showOverlay(), which tries the next level.
+                // Keeping it here is what made v3.5.2 end the overlay without a reason.
+                throw dialFailure
             }
+            protractorAttached = true
         }
         if (chipsView == null) createChips()
         val chips = chipsView
         val chipsWindowParams = chipsParams
         if (!chipsAttached && chips != null && chipsWindowParams != null) {
-            try {
-                windowManager.addView(chips, chipsWindowParams)
-                chipsAttached = true
-            } catch (_: Exception) {
-                chipsAttached = chips.isAttachedToWindow
-            }
+            // The bar is a convenience: a dial on screen with no bar is still a usable overlay.
+            chipsAttached = addWindow("메뉴바", chips, chipsWindowParams, attachMode) == null
         }
         if (!protractorAttached) {
             // Nothing of the overlay is usable without the dial; do not report "표시 중".
-            failOverlay(permissionMissing = false)
-            return false
+            throw IllegalStateException("원판 창을 표시할 수 없습니다.")
         }
         // The dial owns the three slots; push them into the chips so a window that came back from
         // the settings screen shows exactly the angles that are still on it.
@@ -664,7 +757,7 @@ class OverlayService : Service(), OverlayView.Listener {
         val view = OverlayView(this)
         view.listener = this
         view.locked = isLocked
-        view.surfacePadding = if (safeMode) 0 else padPx
+        view.surfacePadding = if (attachMode == 0) padPx else 0
         view.accentColor = accentColor
         view.textScale = textScale
         view.alpha = if (isLocked) 0.92f else 1f
@@ -675,32 +768,46 @@ class OverlayService : Service(), OverlayView.Listener {
         // the dial itself, so it is converted instead of shrinking the dial by the new padding.
         // v3.5.1: the whole calculation is guarded - a device that reports an odd display size falls
         // back to a centred dial that fits, instead of stopping the overlay with an exception.
-        val pad = if (safeMode) 0 else padPx
-        val left = if (safeMode) 0 else insetLeft
-        val top = if (safeMode) 0 else insetTop
-        val right = if (safeMode) 0 else insetRight
-        val bottom = if (safeMode) 0 else insetBottom
+        // v3.5.3: level 1 and 2 build exactly the v3.4 window (no padding, no insets, v3.4 clamp),
+        // because that is the window every earlier release managed to attach on this device.
+        val pad = if (attachMode == 0) padPx else 0
+        val left = if (attachMode == 0) insetLeft else 0
+        val top = if (attachMode == 0) insetTop else 0
+        val right = if (attachMode == 0) insetRight else 0
+        val bottom = if (attachMode == 0) insetBottom else 0
         val width = screenWidth.coerceAtLeast(dp(240f))
         val height = screenHeight.coerceAtLeast(dp(240f))
+        val saved = OverlayPrefs.savedDial(this)
         var windowSize: Int
         var windowX: Int
         var windowY: Int
         try {
-            val minDial = dp(MIN_DIAL_DP)
-            val minWindow = minDial + pad * 2
-            val maxWindow = max(minWindow, min(width - left - right, height - top - bottom))
-            val defaultDial = min((min(width, height) * 0.78f).toInt(), dp(460f))
-                .coerceAtLeast(minDial)
-            val saved = OverlayPrefs.savedDial(this)
-            windowSize = if (saved == null) {
-                (defaultDial + pad * 2).coerceAtMost(maxWindow)
+            if (attachMode == 0) {
+                val minDial = dp(MIN_DIAL_DP)
+                val minWindow = minDial + pad * 2
+                val maxWindow = max(minWindow, min(width - left - right, height - top - bottom))
+                val defaultDial = min((min(width, height) * 0.78f).toInt(), dp(460f))
+                    .coerceAtLeast(minDial)
+                windowSize = if (saved == null) {
+                    (defaultDial + pad * 2).coerceAtMost(maxWindow)
+                } else {
+                    (saved.size + (pad - saved.pad) * 2).coerceIn(minWindow, maxWindow)
+                }
+                val desiredX = if (saved == null) (width - windowSize) / 2 else saved.x - (pad - saved.pad)
+                val desiredY = if (saved == null) (height - windowSize) / 2 else saved.y - (pad - saved.pad)
+                windowX = desiredX.coerceIn(left, max(left, width - right - windowSize))
+                windowY = desiredY.coerceIn(top, max(top, height - bottom - windowSize))
             } else {
-                (saved.size + (pad - saved.pad) * 2).coerceIn(minWindow, maxWindow)
+                // v3.4 geometry, line for line.
+                val defaultSize = min((min(width, height) * 0.78f).toInt(), dp(460f))
+                    .coerceAtLeast(dp(200f))
+                val maximum = max(dp(180f), min(width, height) - dp(8f))
+                windowSize = saved?.size?.coerceIn(dp(180f), maximum) ?: defaultSize
+                windowX = (saved?.x ?: (width - windowSize) / 2)
+                    .coerceIn(0, max(0, width - windowSize))
+                windowY = (saved?.y ?: (height - windowSize) / 2)
+                    .coerceIn(0, max(0, height - windowSize))
             }
-            val desiredX = if (saved == null) (width - windowSize) / 2 else saved.x - (pad - saved.pad)
-            val desiredY = if (saved == null) (height - windowSize) / 2 else saved.y - (pad - saved.pad)
-            windowX = desiredX.coerceIn(left, max(left, width - right - windowSize))
-            windowY = desiredY.coerceIn(top, max(top, height - bottom - windowSize))
         } catch (error: Throwable) {
             recordError("원판 기하 계산", error)
             val short = min(width, height)
@@ -709,11 +816,18 @@ class OverlayService : Service(), OverlayView.Listener {
             windowY = ((height - windowSize) / 2).coerceAtLeast(0)
         }
         sizePx = windowSize
+        // v3.5.3: the last level drops the layout flags that can make a window manager refuse the
+        // window altogether, and asks for nothing but "not focusable".
+        val flags = if (attachMode >= 2) {
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        } else {
+            baseWindowFlags()
+        }
         val params = WindowManager.LayoutParams(
             windowSize,
             windowSize,
             overlayWindowType(),
-            baseWindowFlags(),
+            flags,
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
@@ -726,6 +840,7 @@ class OverlayService : Service(), OverlayView.Listener {
         protractorView = view
         protractorParams = params
         protractorAttached = false
+        builtAttachMode = attachMode
         return view
     }
 
@@ -1112,6 +1227,35 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
+    /**
+     * Transparent margin of the window actually on screen: none on the fallback levels, because
+     * those build the v3.4 window (v3.5.3).
+     */
+    private fun windowPad(): Int = if (attachMode == 0) padPx else 0
+
+    /** Metrics for the current attach level: v3.5 reads the display, v3.4 read the resources. */
+    private fun refreshMetricsForMode() {
+        if (attachMode == 0) refreshMetrics() else refreshMetricsLegacy()
+    }
+
+    /**
+     * Exactly what v3.4 did (v3.5.3): the full `resources.displayMetrics` of the process and no
+     * insets at all. It is the fallback geometry on a device that rejects the v3.5 window.
+     */
+    private fun refreshMetricsLegacy() {
+        try {
+            val metrics = resources.displayMetrics
+            screenWidth = metrics.widthPixels
+            screenHeight = metrics.heightPixels
+        } catch (error: Throwable) {
+            recordError("화면 크기(v3.4)", error)
+        }
+        insetLeft = 0
+        insetTop = 0
+        insetRight = 0
+        insetBottom = 0
+    }
+
     private fun usableWidth(): Int = (screenWidth - insetLeft - insetRight).coerceAtLeast(dp(120f))
 
     private fun usableHeight(): Int = (screenHeight - insetTop - insetBottom).coerceAtLeast(dp(120f))
@@ -1244,7 +1388,7 @@ class OverlayService : Service(), OverlayView.Listener {
         val view = protractorView ?: return
         val params = protractorParams ?: return
         if (sizePx <= 0 || !protractorAttached) return
-        val minWindow = dp(MIN_DIAL_DP) + padPx * 2
+        val minWindow = dp(MIN_DIAL_DP) + windowPad() * 2
         val maximum = max(minWindow, min(usableWidth(), usableHeight()))
         if (sizePx <= maximum) return
         val centerX = params.x + sizePx / 2f
@@ -1359,7 +1503,7 @@ class OverlayService : Service(), OverlayView.Listener {
         if (sizePx > 0 && dial != null) {
             OverlayPrefs.saveDial(
                 this,
-                OverlayPrefs.DialGeometry(sizePx, dial.x, dial.y, padPx),
+                OverlayPrefs.DialGeometry(sizePx, dial.x, dial.y, windowPad()),
                 commit,
             )
         }
@@ -1401,7 +1545,7 @@ class OverlayService : Service(), OverlayView.Listener {
         val view = protractorView ?: return
         val params = protractorParams ?: return
         if (!protractorAttached) return
-        val minWindow = dp(MIN_DIAL_DP) + padPx * 2
+        val minWindow = dp(MIN_DIAL_DP) + windowPad() * 2
         val maximum = max(minWindow, min(usableWidth(), usableHeight()))
         val next = sizePx.coerceIn(minWindow, maximum)
         // The point of the dial that sits between the fingers stays under them while it grows or

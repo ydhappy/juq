@@ -71,6 +71,18 @@ v3.5부터 "앱을 누르면 오버레이가 순간 나타났다가 바로 사�
 | 창 감시 | 시스템이 창을 가져가도 서비스는 "표시 중"으로 믿음 | 3초마다 창 부착 확인 → 사라졌으면 **다시 붙임**, 재부착 경합은 실패로 치지 않음(`isAttachedToWindow` 판정) |
 | 시스템 콜백 | `onDraw`만 보호 | `onMeasure`·`onSizeChanged`·`onTouchEvent`·팁 카드 측정·팁 그림까지 전부 보호 |
 
+## v3.5.3에서 달라진 점 (오버레이를 표시하지 못했습니다 — 잠시 후 다시 켜 주세요)
+
+v3.5.2 실행 직후 이 토스트가 뜨고 각도기가 뜨지 않던 문제에 대한 수정입니다.
+
+| 항목 | v3.5.2 | v3.5.3 |
+| --- | --- | --- |
+| 창 부착 실패 처리 | `addView` 예외를 `catch (_: Exception)`이 **삼켜서** 원인(`lastError`)도, v3.4 기하 재시도(safe mode)도 실행되지 않고 곧바로 `failOverlay()` → "잠시 후 다시 켜 주세요." | 예외를 **기록하고 다시 던짐**. `원판 창 부착: 예외클래스: 메시지`가 Toast·알림·앱 화면(`오버레이 실패: …`)·logcat에 그대로 남고, 다음 단계가 실제로 실행됨 |
+| 실패 시 재시도 | 1회(플래그)인데 위 이유로 도달 불가 | **3단계**: ① v3.5 창(패딩·인셋) → ② **v3.4와 1:1 같은 창**(패딩 0, `resources.displayMetrics`, 인셋 0) → ③ 최소 창(새 뷰, `FLAG_NOT_FOCUSABLE`만) |
+| "이미 붙음" 판정 | `isAttachedToWindow` | `view.parent != null \|\| isAttachedToWindow`(재부착 경합을 실패로 치지 않음) |
+| "표시 중" 시점 | 창을 붙이기 **전**에 `isRunning = true` → 앱이 먼저 뒤로 내려간 상태에서 창을 붙임 | **창이 실제로 붙은 뒤** `isRunning = true` → v3.4처럼 앱이 앞에 있는 동안 창을 붙이고, 그다음 앱 화면이 내려감 |
+| 3단계 자동테스트 | 크래시만 판정 | 에뮬레이터 스모크가 **`원판 창 부착 성공` 로그 + `dumpsys window`의 `TYPE_APPLICATION_OVERLAY` 창**까지 판정(없으면 실패) |
+
 ## 다운로드 (최신 릴리스 APK)
 
 ```
@@ -79,7 +91,7 @@ https://github.com/ydhappy/juq/releases/latest/download/angle360.apk
 
 CI가 만드는 자산 이름도 `angle360.apk`이고, 위 고정 링크(`releases/latest/download/angle360.apk`)가 항상 최신 빌드를 가리킵니다.
 
-릴리스 검증 방법(빌드가 끝날 때마다 같은 순서로 확인): `gh release view <태그> --json assets`로 자산 크기·sha256을 읽고, 내려받은 APK에서 `apksigner verify --print-certs`로 서명 주체(`CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR`)를 확인하고, `aapt dump badging`으로 `versionCode`·`versionName`(v3.5는 3.5.0)을 확인한다. APK 안에는 `lib/arm64-v8a`만 있고 `.so` 22개가 deflate 압축, dex 2개(classes.dex·classes2.dex)와 `assets/index.android.bundle`이 들어 있다.
+릴리스 검증 방법(빌드가 끝날 때마다 같은 순서로 확인): `gh release view <태그> --json assets`로 자산 크기·sha256을 읽고, 내려받은 APK에서 `apksigner verify --print-certs`로 서명 주체(`CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR`)를 확인하고, `aapt dump badging`으로 `versionCode`·`versionName`(v3.5.3은 3.5.3)을 확인한다. APK 안에는 `lib/arm64-v8a`만 있고 `.so` 22개가 deflate 압축, dex 2개(classes.dex·classes2.dex)와 `assets/index.android.bundle`이 들어 있다.
 
 이전 릴리스(2026-12-04, run `47349205552`, 릴리스 `apk-20`, v3): 50,660,857 bytes(49MB), minSdk 24 / targetSdk 36 — v3.1에서 **용량 53% 감소**.
 
