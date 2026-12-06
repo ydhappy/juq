@@ -227,6 +227,9 @@ class OverlayModule(private val reactContext: ReactApplicationContext) :
         state.putString("angles", OverlayService.activeReadings)
         state.putString("slots", OverlayService.slotReadings)
         state.putInt("activeSlot", OverlayService.activeSlotIndex)
+        // v3.5.2: the last startup failure, so the app screen can show why the overlay is not up
+        // (notifications may be switched off, and the user should still see the reason).
+        state.putString("lastError", OverlayService.lastError)
         promise.resolve(state)
     }
 

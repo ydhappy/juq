@@ -117,11 +117,7 @@ const MAIN_ACTIVITY_SNIPPET = `
         return
       }
       startProtractorOverlay()
-      try {
-        moveTaskToBack(true)
-      } catch (error: Throwable) {
-        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
-      }
+      hideAppWhenOverlayReady(0)
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "resolveOverlayLaunch", error)
     }
@@ -152,6 +148,52 @@ const MAIN_ACTIVITY_SNIPPET = `
       }
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "startProtractorOverlay", error)
+    }
+  }
+
+  /**
+   * v3.5.2: the app screen is hidden only after the overlay is really on screen.
+   *
+   * Until v3.5.1 this hid the app right after asking for the service, whatever happened next. If the
+   * service stopped for any reason the user was left looking at the map with nothing on it - the app
+   * had "just closed itself". Now the task moves back the moment the service reports the windows up
+   * (the very next 250 ms tick in practice, and at once when the overlay was already running), and a
+   * launch that could not show the overlay keeps the app in front together with the reason.
+   */
+  private fun hideAppWhenOverlayReady(attempt: Int) {
+    if (isFinishing || isDestroyed) return
+    if (OverlayService.isRunning) {
+      try {
+        moveTaskToBack(true)
+      } catch (error: Throwable) {
+        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
+      }
+      return
+    }
+    if (attempt >= 16) {
+      notifyLaunchFailure()
+      return
+    }
+    try {
+      android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(
+        { hideAppWhenOverlayReady(attempt + 1) },
+        250L,
+      )
+    } catch (error: Throwable) {
+      android.util.Log.e("JuqOverlay", "hideAppWhenOverlayReady", error)
+    }
+  }
+
+  /** Says out loud why the overlay is not up, so the app never vanishes without a word. */
+  private fun notifyLaunchFailure() {
+    val reason = OverlayService.lastError ?: "오버레이가 시작되지 않았습니다. 앱에서 다시 켜 주세요."
+    try {
+      android.widget.Toast.makeText(
+        this,
+        "오버레이를 켜지 못했습니다 — " + reason,
+        android.widget.Toast.LENGTH_LONG,
+      ).show()
+    } catch (_: Throwable) {
     }
   }
 

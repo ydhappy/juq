@@ -102,6 +102,9 @@ class OverlayService : Service(), OverlayView.Listener {
         /** The tip closes itself after this long so it can never sit on the launcher unobserved. */
         const val TIP_AUTO_CLOSE_MS = 180_000L
 
+        /** The first-run card appears this long after the dial, when the app task is already behind. */
+        const val TIP_SHOW_DELAY_MS = 700L
+
         /**
          * Last failure seen while starting the overlay (v3.5.1). It is written into the persistent
          * notification and reported to JS, so a device that could not show the dial says why instead
@@ -156,8 +159,13 @@ class OverlayService : Service(), OverlayView.Listener {
         }
 
         /**
-         * Called by MainActivity when the app leaves the screen (Home, recents, back to the map):
-         * the 사용 팁 window must never stay on top of the launcher (v3.5, R-2).
+         * Called by MainActivity when the app leaves the screen (Home, recents, back to the map).
+         *
+         * v3.5.2: this only closes a tip that was opened **from the settings screen** (v3.5, R-2).
+         * The first-run tip is shown while the app is still in front and the launch path hides the
+         * app right after ([moveTaskToBack] → `onStop`), so closing "the tip" here removed it in the
+         * same instant it appeared: the card flashed once and the user could never read it. The
+         * service decides which tip it is holding ([OverlayService.tipFromSettings]).
          */
         fun dismissTipIfShown(context: Context) {
             if (!isRunning) return
@@ -229,6 +237,13 @@ class OverlayService : Service(), OverlayView.Listener {
 
     /** Set once the control bar could not be built, so a broken bar is not rebuilt every command. */
     private var chipsBroken: Boolean = false
+
+    /**
+     * True while the visible card was opened by the settings screen's "사용 팁 다시 보기".
+     * Only such a card is closed when the app leaves the screen (v3.5.2): the first-run card belongs
+     * to the map and stays until the user closes it.
+     */
+    private var tipFromSettings: Boolean = false
 
     private var tipAutoClose: Runnable? = null
 
@@ -359,7 +374,10 @@ class OverlayService : Service(), OverlayView.Listener {
             ACTION_APPLY_SETTINGS -> applySettings()
             ACTION_SUSPEND -> hideOverlayWindows()
             ACTION_SHOW_TIPS -> showTipsNow()
-            ACTION_HIDE_TIP -> hideTip()
+            // v3.5.2: the launch path calls this from MainActivity.onStop, which the same launch
+            // triggers through moveTaskToBack. Only a card the settings screen opened is taken down
+            // there; the first-run card on the map must survive its own launch.
+            ACTION_HIDE_TIP -> if (tipFromSettings) hideTip()
             ACTION_SHOW_AFTER_LEAVE -> requestShow(defer = true)
             ACTION_SHOW_DEFERRED -> {
                 if (deferredShow) {
@@ -564,7 +582,33 @@ class OverlayService : Service(), OverlayView.Listener {
         refreshNotification(failed = true, permissionMissing = permissionMissing)
         // v3.5.1: the explanation stays as a normal notification the user can dismiss.
         detachForegroundNotification()
+        // v3.5.2: a notification can be switched off (POST_NOTIFICATIONS), and then the user would
+        // only see the app "close itself". A toast is shown without that permission and names the
+        // stage that failed, so the reason is on screen whatever the notification settings are.
+        showFailureToast(permissionMissing)
         stopSelf()
+    }
+
+    /** Says out loud why the dial could not be shown (v3.5.2). */
+    private fun showFailureToast(permissionMissing: Boolean) {
+        val reason = when {
+            permissionMissing -> "‘다른 앱 위에 표시’ 권한을 허용해 주세요."
+            !lastError.isNullOrBlank() -> lastError
+            else -> "잠시 후 다시 켜 주세요."
+        }
+        try {
+            Handler(Looper.getMainLooper()).post {
+                try {
+                    android.widget.Toast.makeText(
+                        this,
+                        "360도: 오버레이를 표시하지 못했습니다 — $reason",
+                        android.widget.Toast.LENGTH_LONG,
+                    ).show()
+                } catch (_: Throwable) {
+                }
+            }
+        } catch (_: Throwable) {
+        }
     }
 
     /** Leaves the current notification in place while the service stops (v3.5.1). */
@@ -684,7 +728,16 @@ class OverlayService : Service(), OverlayView.Listener {
         if (tipOffered || tipAttached) return
         if (OverlayPrefs.tipDismissed(this)) return
         tipOffered = true
-        showTip()
+        tipFromSettings = false
+        // v3.5.2: the card is put on screen a moment after the dial, not in the same call that
+        // attaches it. The launch path hides the app right after this (moveTaskToBack → onStop), and
+        // adding a full screen window while the activity is being torn down is the one interaction
+        // between the tip and the launch that is worth avoiding altogether.
+        Handler(Looper.getMainLooper()).postDelayed({
+            if (!isRunning || tipAttached || !tipOffered) return@postDelayed
+            if (OverlayPrefs.tipDismissed(this)) return@postDelayed
+            showTip()
+        }, TIP_SHOW_DELAY_MS)
     }
 
     /**
@@ -698,6 +751,7 @@ class OverlayService : Service(), OverlayView.Listener {
     private fun showTipsNow() {
         tipOffered = true
         hideTip()
+        tipFromSettings = true
         showTip()
     }
 
@@ -770,6 +824,7 @@ class OverlayService : Service(), OverlayView.Listener {
         tipView?.onDismiss = null
         tipView = null
         tipParams = null
+        tipFromSettings = false
     }
 
     private fun createChips() {

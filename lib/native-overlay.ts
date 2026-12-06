@@ -23,6 +23,11 @@ export type OverlayState = {
   slots: (number | null)[];
   /** 0·1·2 for the selected slot, -1 when none is selected. */
   activeSlot: number;
+  /**
+   * Why the last attempt to show the overlay failed (v3.5.2), or null when there was none. Shown on
+   * the app screen so the reason is visible even when notifications are switched off.
+   */
+  lastError: string | null;
 };
 
 /** What the native 360° overlay draws with. */
@@ -55,6 +60,7 @@ type NativeOverlayPayload = {
   slots?: string;
   activeSlot?: number;
   suspended?: boolean;
+  lastError?: string | null;
 };
 
 type NativeOverlayModule = {
@@ -107,6 +113,7 @@ export const IDLE_OVERLAY_STATE: OverlayState = {
   angles: [],
   slots: [null, null, null],
   activeSlot: -1,
+  lastError: null,
 };
 
 function supportedIdle(): OverlayState {
@@ -130,6 +137,7 @@ export async function getOverlayState(): Promise<OverlayState> {
       angles: parseAngles(running?.angles),
       slots: parseSlots(running?.slots),
       activeSlot: typeof running?.activeSlot === "number" ? running.activeSlot : -1,
+      lastError: typeof running?.lastError === "string" && running.lastError.length > 0 ? running.lastError : null,
     };
   } catch {
     return supportedIdle();

@@ -454,6 +454,7 @@ export default function HomeScreen() {
           )}
           {overlayLocked ? <View style={styles.lockBadge}><Text style={styles.lockBadgeText}>오버레이 잠금</Text></View> : null}
           {overlayPermissionFlowOpened ? <Text style={styles.permissionHint}>권한을 허용한 뒤 앱으로 돌아오면 각도기가 자동으로 켜집니다.</Text> : null}
+          {!systemOverlay.running && systemOverlay.lastError ? <Text style={styles.permissionHint}>오버레이 실패: {systemOverlay.lastError}</Text> : null}
           {captureNotice ? <Text style={styles.captureHint}>{captureNotice}</Text> : null}
         </View>
 

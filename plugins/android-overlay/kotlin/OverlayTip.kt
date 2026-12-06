@@ -269,14 +269,20 @@ class OverlayTipView(
      * the card inside the screen on landscape phones and foldables without any scrolling at all.
      */
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        val available = MeasureSpec.getSize(heightMeasureSpec)
-        if (available > 0) {
-            val limit = (available - dp(32f)).coerceAtLeast(dp(200f))
-            card.maxCardHeight = limit
-            val pictureHeight = (limit - dp(300f)).coerceIn(dp(96f), dp(248f))
-            if (illustrationParams.height != pictureHeight) {
-                illustrationParams.height = pictureHeight
+        // v3.5.2: this runs inside the system's layout pass, outside every guard the service has.
+        try {
+            val available = MeasureSpec.getSize(heightMeasureSpec)
+            if (available > 0) {
+                val limit = (available - dp(32f)).coerceAtLeast(dp(200f))
+                card.maxCardHeight = limit
+                val pictureHeight = (limit - dp(300f)).coerceIn(dp(96f), dp(248f))
+                if (illustrationParams.height != pictureHeight) {
+                    illustrationParams.height = pictureHeight
+                }
             }
+        } catch (error: Throwable) {
+            android.util.Log.e("JuqOverlay", "사용 팁 측정 실패", error)
+            card.maxCardHeight = Int.MAX_VALUE
         }
         super.onMeasure(widthMeasureSpec, heightMeasureSpec)
     }
@@ -399,6 +405,14 @@ class OverlayTipView(
         )
 
         override fun onDraw(canvas: Canvas) {
+            try {
+                drawTips(canvas)
+            } catch (error: Throwable) {
+                android.util.Log.e("JuqOverlay", "사용 팁 그림 실패", error)
+            }
+        }
+
+        private fun drawTips(canvas: Canvas) {
             super.onDraw(canvas)
             val rowHeight = height.toFloat() / tips.size
             val iconCenterX = dp(25f)

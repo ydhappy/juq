@@ -318,7 +318,11 @@ class OverlayView(context: Context) : View(context) {
         (min(w, h) - surfacePadding * 2) / 2f - dp(6f)
 
     private fun dropDialCache() {
-        dialCache?.recycle()
+        // v3.5.2: the bitmap is dropped, never recycle()d. The frame that was just drawn from it is
+        // still on its way through the render thread (hwui keeps its own reference until the GPU is
+        // done), and recycling it there is a native crash - an interpreter-level exception that no
+        // try/catch can see, which is exactly the kind of death that leaves the overlay gone with no
+        // message. The garbage collector frees the pixels; a cache miss just redraws the layers.
         dialCache = null
     }
 
@@ -335,9 +339,17 @@ class OverlayView(context: Context) : View(context) {
     private fun slotColor(slot: Int): Int = READING_COLORS.getOrElse(slot) { accentColor }
 
     override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
-        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
-        val size = min(measuredWidth, measuredHeight)
-        setMeasuredDimension(size, size)
+        // v3.5.2: a measure pass runs outside every try/catch the service has, so it stays trivial.
+        try {
+            super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+            val size = min(measuredWidth, measuredHeight)
+            setMeasuredDimension(size, size)
+        } catch (error: Throwable) {
+            setMeasuredDimension(
+                MeasureSpec.getSize(widthMeasureSpec).coerceAtLeast(1),
+                MeasureSpec.getSize(heightMeasureSpec).coerceAtLeast(1),
+            )
+        }
     }
 
     // ---------------------------------------------------------------- readings
@@ -499,7 +511,11 @@ class OverlayView(context: Context) : View(context) {
     }
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
-        super.onSizeChanged(w, h, oldw, oldh)
+        try {
+            super.onSizeChanged(w, h, oldw, oldh)
+        } catch (error: Throwable) {
+            Log.e("JuqOverlay", "크기 변경 처리 실패", error)
+        }
         cacheDisabled = false
         dropDialCache()
     }
@@ -991,6 +1007,17 @@ class OverlayView(context: Context) : View(context) {
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        // v3.5.2: a gesture handler that throws runs on the UI thread outside the service's guards.
+        try {
+            return handleTouch(event)
+        } catch (error: Throwable) {
+            Log.e("JuqOverlay", "터치 처리 실패", error)
+            resetGestureState()
+            return true
+        }
+    }
+
+    private fun handleTouch(event: MotionEvent): Boolean {
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> return startSingleFinger(event)
 
