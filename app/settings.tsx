@@ -1,6 +1,6 @@
 import { useRouter } from "expo-router";
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View, BackHandler } from "react-native";
+import { BackHandler, Linking, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from "react-native";
 import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
 
 import { ScreenContainer } from "@/components/screen-container";
@@ -21,29 +21,23 @@ import {
 
 const INK = "#0D1B2A";
 const PAPER = "#F7FAFC";
-const HEX_PATTERN = /^#?[0-9a-fA-F]{6}$/;
 
-/** High-contrast colours that stay readable over a map; any #RRGGBB works through the hex field. */
-const PALETTE: { name: string; value: string }[] = [
-  { name: "흰색", value: "#F7FAFC" },
-  { name: "검정", value: "#111827" },
-  { name: "네이비", value: "#1E3A8A" },
-  { name: "빨강", value: "#EF4444" },
-  { name: "주황", value: "#F97316" },
-  { name: "노랑", value: "#FACC15" },
-  { name: "초록", value: "#22C55E" },
-  { name: "시안", value: "#00D6E6" },
-  { name: "파랑", value: "#2E7CF6" },
-  { name: "보라", value: "#A855F7" },
+/** 1·2·3번 핀 색상(#FF4D4F, #2E7CF6, #22C55E)을 제외한 10가지 고대비 색상. */
+const PALETTE: string[] = [
+  "#F7FAFC",
+  "#111827",
+  "#1E3A8A",
+  "#EC4899",
+  "#F97316",
+  "#FACC15",
+  "#14B8A6",
+  "#00D6E6",
+  "#F59E0B",
+  "#A855F7",
 ];
 
 const TEXT_SCALE_STEPS = [1, 1.5, 2];
 const TEXT_SCALE_STEP = 0.1;
-
-function normalizeHex(value: string) {
-  const trimmed = value.trim();
-  return trimmed.startsWith("#") ? trimmed.toUpperCase() : `#${trimmed.toUpperCase()}`;
-}
 
 function clampTextScale(value: number) {
   return Math.round(Math.min(MAX_TEXT_SCALE, Math.max(MIN_TEXT_SCALE, value)) * 100) / 100;
@@ -113,17 +107,16 @@ function OverlayPreview({ accentColor, textScale }: OverlaySettings) {
 export default function SettingsScreen() {
   const router = useRouter();
   const [settings, setSettings] = useState<OverlaySettings>(DEFAULT_OVERLAY_SETTINGS);
-  const [hexInput, setHexInput] = useState(DEFAULT_OVERLAY_SETTINGS.accentColor);
-  const [hexError, setHexError] = useState<string | null>(null);
-  const [tipNote, setTipNote] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
+  const [feedbackText, setFeedbackText] = useState("");
+  const [feedbackError, setFeedbackError] = useState<string | null>(null);
 
   useEffect(() => {
     let mounted = true;
     void getOverlaySettings().then((stored) => {
       if (!mounted) return;
       setSettings(stored);
-      setHexInput(stored.accentColor);
       setLoaded(true);
     });
     return () => {
@@ -139,22 +132,11 @@ export default function SettingsScreen() {
 
   const apply = useCallback(async (next: OverlaySettings) => {
     setSettings(next);
-    setHexInput(next.accentColor);
-    setHexError(null);
     await setOverlaySettings(next);
   }, []);
 
   const pickColor = (value: string) => {
     void apply({ ...settings, accentColor: value });
-  };
-
-  const submitHex = () => {
-    const candidate = hexInput.trim();
-    if (!HEX_PATTERN.test(candidate)) {
-      setHexError("#RRGGBB 형식으로 입력해 주세요. 예: #FACC15");
-      return;
-    }
-    void apply({ ...settings, accentColor: normalizeHex(candidate) });
   };
 
   const changeTextScale = (value: number) => {
@@ -163,13 +145,30 @@ export default function SettingsScreen() {
 
   // 사용 팁 다시 보기: 오버레이가 돌고 있으면 지금 바로 띄운다(체크박스는 저장된 상태 그대로).
   const reopenTips = useCallback(async () => {
-    const shownNow = await showOverlayTips();
-    setTipNote(
-      shownNow
-        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기'를 누르면 닫힙니다."
-        : "사용 팁을 다시 켰습니다. 다음에 오버레이가 시작될 때 표시됩니다.",
-    );
+    await showOverlayTips();
   }, []);
+
+  const submitFeedback = useCallback(async () => {
+    const trimmed = feedbackText.trim();
+    if (!trimmed) {
+      setFeedbackError("내용을 입력해 주세요.");
+      return;
+    }
+    const now = new Date();
+    const pad = (n: number) => String(n).padStart(2, "0");
+    const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
+    const filename = `feedback/msg-${stamp}.txt`;
+    const body = `${trimmed}\n\n---\n작성 시각: ${now.toISOString()}\n버전: 3.6.3\n`;
+    const url = `https://github.com/ydhappy/juq/new/main?filename=${encodeURIComponent(filename)}&value=${encodeURIComponent(body)}`;
+    try {
+      await Linking.openURL(url);
+      setFeedbackText("");
+      setFeedbackError(null);
+      setFeedbackOpen(false);
+    } catch {
+      setFeedbackError("GitHub 페이지를 열 수 없습니다.");
+    }
+  }, [feedbackText]);
 
   // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
   const leave = useCallback(async () => {
@@ -240,41 +239,19 @@ export default function SettingsScreen() {
 
           <Text style={styles.sectionTitle}>숫자 · 원 · 눈금 · 선 색상</Text>
           <View style={styles.swatchGrid}>
-            {PALETTE.map((entry) => {
-              const selected = entry.value.toUpperCase() === settings.accentColor.toUpperCase();
+            {PALETTE.map((colorValue) => {
+              const selected = colorValue.toUpperCase() === settings.accentColor.toUpperCase();
               return (
                 <Pressable
-                  key={entry.value}
-                  onPress={() => pickColor(entry.value)}
+                  key={colorValue}
+                  onPress={() => pickColor(colorValue)}
                   style={({ pressed }) => [styles.swatchCell, selected && styles.swatchCellSelected, pressed && styles.pressed]}
                 >
-                  <View style={[styles.swatch, { backgroundColor: entry.value }, selected && styles.swatchSelected]} />
-                  <Text style={[styles.swatchName, selected && styles.swatchNameSelected]}>{entry.name}</Text>
+                  <View style={[styles.swatch, { backgroundColor: colorValue }, selected && styles.swatchSelected]} />
                 </Pressable>
               );
             })}
           </View>
-
-          <View style={styles.hexRow}>
-            <TextInput
-              value={hexInput}
-              onChangeText={(value) => {
-                setHexInput(value);
-                setHexError(null);
-              }}
-              onSubmitEditing={submitHex}
-              placeholder="#RRGGBB"
-              placeholderTextColor="#7A8A99"
-              autoCapitalize="characters"
-              autoCorrect={false}
-              maxLength={7}
-              style={styles.hexInput}
-            />
-            <Pressable onPress={submitHex} style={({ pressed }) => [styles.hexButton, pressed && styles.pressed]}>
-              <Text style={styles.hexButtonText}>적용</Text>
-            </Pressable>
-          </View>
-          {hexError ? <Text style={styles.hexError}>{hexError}</Text> : null}
 
           <Text style={styles.sectionTitle}>글자 크기</Text>
           <View style={styles.scaleRow}>
@@ -321,9 +298,6 @@ export default function SettingsScreen() {
           >
             <Text style={styles.tipButtonText}>사용 팁 다시 보기</Text>
           </Pressable>
-          <Text style={styles.tipHint}>
-            {tipNote ?? "처음 실행할 때 나오는 손가락 사용 안내를 다시 띄웁니다."}
-          </Text>
 
           <Text style={styles.note}>
             {loaded
@@ -336,9 +310,49 @@ export default function SettingsScreen() {
           <Pressable onPress={() => void leave()} style={({ pressed }) => [styles.backButton, pressed && styles.pressed]}>
             <Text style={styles.backButtonText}>오버레이로 돌아가기</Text>
           </Pressable>
-          <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
+          <View style={styles.creditRow}>
+            <Text style={styles.credit}>제작자: yudami{Platform.OS === "web" ? " · 웹 미리보기" : ""}</Text>
+            <Pressable
+              onPress={() => {
+                setFeedbackError(null);
+                setFeedbackOpen(true);
+              }}
+              style={({ pressed }) => [styles.feedbackButton, pressed && styles.pressed]}
+            >
+              <Text style={styles.feedbackButtonText}>제작자에게 하고 싶은 말</Text>
+            </Pressable>
+          </View>
         </View>
       </View>
+
+      <Modal visible={feedbackOpen} transparent animationType="fade" onRequestClose={() => setFeedbackOpen(false)}>
+        <View style={styles.modalBackdrop}>
+          <View style={styles.modalCard}>
+            <Text style={styles.modalTitle}>제작자에게 하고 싶은 말</Text>
+            <TextInput
+              value={feedbackText}
+              onChangeText={(v) => {
+                setFeedbackText(v);
+                setFeedbackError(null);
+              }}
+              placeholder="의견이나 요청 사항을 적어 주세요."
+              placeholderTextColor="#7A8A99"
+              multiline
+              textAlignVertical="top"
+              style={styles.modalInput}
+            />
+            {feedbackError ? <Text style={styles.hexError}>{feedbackError}</Text> : null}
+            <View style={styles.modalActions}>
+              <Pressable onPress={() => setFeedbackOpen(false)} style={({ pressed }) => [styles.modalCancelBtn, pressed && styles.pressed]}>
+                <Text style={styles.modalCancelText}>취소</Text>
+              </Pressable>
+              <Pressable onPress={() => void submitFeedback()} style={({ pressed }) => [styles.modalSubmitBtn, pressed && styles.pressed]}>
+                <Text style={styles.modalSubmitText}>GitHub .txt 저장</Text>
+              </Pressable>
+            </View>
+          </View>
+        </View>
+      </Modal>
     </ScreenContainer>
   );
 }
@@ -388,7 +402,19 @@ const styles = StyleSheet.create({
   footer: { width: "100%", paddingTop: 8, gap: 6, alignItems: "center" },
   backButton: { width: "100%", minHeight: 48, borderRadius: 14, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
   backButtonText: { color: INK, fontSize: 15, fontWeight: "800" },
-  credit: { color: "rgba(247,250,252,0.42)", fontSize: 9.5, fontWeight: "700", letterSpacing: 0.5 },
+  creditRow: { width: "100%", flexDirection: "row", alignItems: "center", justifyContent: "space-between", paddingTop: 4 },
+  credit: { color: "rgba(247,250,252,0.82)", fontSize: 14, fontWeight: "800", letterSpacing: 0.4 },
+  feedbackButton: { paddingHorizontal: 10, paddingVertical: 6, borderRadius: 10, borderWidth: 1, borderColor: "rgba(34,211,238,0.55)", backgroundColor: "rgba(34,211,238,0.12)" },
+  feedbackButtonText: { color: "#E6FBFF", fontSize: 11.5, fontWeight: "700" },
+  modalBackdrop: { flex: 1, backgroundColor: "rgba(4,10,18,0.72)", alignItems: "center", justifyContent: "center", paddingHorizontal: 20 },
+  modalCard: { width: "100%", maxWidth: 340, borderRadius: 18, borderWidth: 1, borderColor: "rgba(34,211,238,0.7)", backgroundColor: "#112236", padding: 18 },
+  modalTitle: { color: PAPER, fontSize: 16, fontWeight: "800", marginBottom: 10 },
+  modalInput: { minHeight: 110, borderRadius: 12, borderWidth: 1, borderColor: "rgba(132,191,208,0.45)", backgroundColor: "rgba(247,250,252,0.08)", color: PAPER, fontSize: 13.5, padding: 12 },
+  modalActions: { flexDirection: "row", gap: 8, marginTop: 12 },
+  modalCancelBtn: { flex: 1, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "rgba(247,250,252,0.12)" },
+  modalCancelText: { color: PAPER, fontSize: 13, fontWeight: "700" },
+  modalSubmitBtn: { flex: 1.4, minHeight: 42, borderRadius: 10, alignItems: "center", justifyContent: "center", backgroundColor: "#22D3EE" },
+  modalSubmitText: { color: INK, fontSize: 13, fontWeight: "800" },
   pressed: { opacity: 0.75, transform: [{ scale: 0.98 }] },
   disabled: { opacity: 0.4 },
 });

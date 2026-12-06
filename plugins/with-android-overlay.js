@@ -56,20 +56,13 @@ const MAIN_ACTIVITY_SNIPPET = `
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
-    resolveOverlayLaunch(forceOverlay = true)
+    resolveOverlayLaunch(forceOverlay = false)
   }
 
   override fun onResume() {
     super.onResume()
+    window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.parseColor("#0D1B2A")))
     resolveOverlayLaunch(forceOverlay = false)
-  }
-
-  override fun onUserLeaveHint() {
-    super.onUserLeaveHint()
-    // Home or recents leaves the settings screen: the next app icon tap must start the overlay.
-    if (OverlayModule.settingsScreenActive) {
-      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
-    }
   }
 
   private fun resolveOverlayLaunch(forceOverlay: Boolean) {

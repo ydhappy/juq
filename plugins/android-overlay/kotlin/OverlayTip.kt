@@ -171,9 +171,9 @@ class OverlayTipView(
             ).apply { topMargin = dp(10f) },
         )
 
-        val cardParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+        val cardWidth = minOf((resources.displayMetrics.widthPixels * 0.78f).toInt(), dp(296f))
+        val cardParams = LayoutParams(cardWidth, LayoutParams.WRAP_CONTENT).apply {
             gravity = Gravity.CENTER
-            setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
         }
         addView(card, cardParams)
     }
