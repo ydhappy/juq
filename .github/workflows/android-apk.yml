@@ -177,9 +177,9 @@ jobs:
           body: |
             Juq 360 Android 오버레이 릴리스 APK (자동 빌드)
 
-            - 다운로드: `juq-360-release.apk`
+            - 다운로드: `angle360.apk`
             - 커밋: `${{ github.sha }}`
-            - 빌드: #${{ github.run_number }} (`./gradlew assembleRelease` + 릴리스 키 서명)
+            - 빌드: #${{ github.run_number }} (`./gradlew assembleRelease` + v3.5.1 릴리스 키 서명 (v1·v2·v3))
 
             설치 방법
             1. APK를 내려받아 기기에서 설치합니다. (출처를 알 수 없는 앱 허용 필요)
