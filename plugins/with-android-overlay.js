@@ -67,11 +67,14 @@ const MAIN_ACTIVITY_SNIPPET = `
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
     // v3.5 (R-2): Home or recents leaves the settings screen — the 사용 팁 opened from that screen
-    // must not stay on top of the launcher.
-    OverlayService.dismissTipIfShown(this)
-    // Home or recents leaves the settings screen: the next app icon tap must start the overlay.
-    if (OverlayModule.settingsScreenActive) {
-      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+    // must not stay on top of the launcher. v3.5.1: never let this cleanup close the app.
+    try {
+      OverlayService.dismissTipIfShown(this)
+      if (OverlayModule.settingsScreenActive) {
+        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+      }
+    } catch (error: Throwable) {
+      android.util.Log.e("JuqOverlay", "onUserLeaveHint", error)
     }
   }
 
@@ -79,30 +82,49 @@ const MAIN_ACTIVITY_SNIPPET = `
     super.onStop()
     // The app task is really hidden now: close a tip that is still up (R-2) and let a deferred
     // "오버레이로 돌아가기" attach the windows only once the settings screen is out of the way (M-6).
-    OverlayService.dismissTipIfShown(this)
-    OverlayService.flushDeferredShow(this)
+    try {
+      OverlayService.dismissTipIfShown(this)
+      OverlayService.flushDeferredShow(this)
+    } catch (error: Throwable) {
+      android.util.Log.e("JuqOverlay", "onStop", error)
+    }
   }
 
+  /**
+   * Opens the overlay (or the settings screen) for this launch.
+   *
+   * v3.5.1: the whole launch path is wrapped, because an exception here runs before the first frame
+   * and the user sees only the app closing itself. A failure now leaves the app screen visible — the
+   * fallback UI with the permission button — instead of taking the process down.
+   */
   private fun resolveOverlayLaunch(forceOverlay: Boolean) {
-    // The module closes the app task through this reference (✕ on the bar and on the settings screen).
-    OverlayModule.attachActivity(this)
-    if (OverlayModule.consumeSettingsRequest()) {
-      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
-      // Nothing of the overlay may stay on top of the settings screen.
-      OverlayService.suspendIfRunning(this)
-      return
+    try {
+      // The module closes the app task through this reference (✕ on the bar and on the settings screen).
+      OverlayModule.attachActivity(this)
+      if (OverlayModule.consumeSettingsRequest()) {
+        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
+        // Nothing of the overlay may stay on top of the settings screen.
+        OverlayService.suspendIfRunning(this)
+        return
+      }
+      if (!forceOverlay && OverlayModule.settingsScreenActive) {
+        OverlayService.suspendIfRunning(this)
+        return
+      }
+      OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
+      if (!Settings.canDrawOverlays(this)) {
+        requestOverlayPermissionOnce()
+        return
+      }
+      startProtractorOverlay()
+      try {
+        moveTaskToBack(true)
+      } catch (error: Throwable) {
+        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
+      }
+    } catch (error: Throwable) {
+      android.util.Log.e("JuqOverlay", "resolveOverlayLaunch", error)
     }
-    if (!forceOverlay && OverlayModule.settingsScreenActive) {
-      OverlayService.suspendIfRunning(this)
-      return
-    }
-    OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
-    if (!Settings.canDrawOverlays(this)) {
-      requestOverlayPermissionOnce()
-      return
-    }
-    startProtractorOverlay()
-    moveTaskToBack(true)
   }
 
   private fun requestOverlayPermissionOnce() {
@@ -115,7 +137,7 @@ const MAIN_ACTIVITY_SNIPPET = `
           Uri.parse("package:" + packageName),
         ),
       )
-    } catch (_: Exception) {
+    } catch (_: Throwable) {
     }
   }
 
@@ -128,7 +150,8 @@ const MAIN_ACTIVITY_SNIPPET = `
       } else {
         startService(serviceIntent)
       }
-    } catch (_: Exception) {
+    } catch (error: Throwable) {
+      android.util.Log.e("JuqOverlay", "startProtractorOverlay", error)
     }
   }
 
@@ -175,6 +198,12 @@ function withOverlayManifest(config) {
     if (!application) {
       throw new Error("with-android-overlay: AndroidManifest.xml has no <application> element.");
     }
+
+    // Natural source/privacy hardening (v3.5.1): the overlay keeps its state in SharedPreferences,
+    // which there is no reason to copy off the device with a backup, and the app never has to reach
+    // a plain-http endpoint. Both are explicit so a future Expo default cannot silently flip them.
+    application.$["android:allowBackup"] = "false";
+    application.$["android:usesCleartextTraffic"] = "false";
 
     // Keep one MainActivity instance: re-launching the app reuses it and resumes on the overlay.
     application.activity = application.activity || [];

@@ -8,6 +8,7 @@ import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.graphics.Typeface
+import android.util.Log
 import android.view.MotionEvent
 import android.view.View
 import java.util.Locale
@@ -250,13 +251,23 @@ class OverlayView(context: Context) : View(context) {
         style = Paint.Style.FILL
     }
 
+    /** Set when the cache bitmap could not be allocated, so drawing stays on the direct path. */
+    private var cacheDisabled = false
+
     init {
         setBackgroundColor(Color.TRANSPARENT)
         isClickable = true
         contentDescription = "360도 각도기 오버레이"
         // v3.4: the pins of the last run come back exactly as they were left (on/off, angle, which
         // slot was active). Only a fresh install starts with slot 1 live at 0° and slots 2·3 off.
-        if (!restorePins()) {
+        // v3.5.1: a damaged preferences file must not stop the overlay from being drawn.
+        val restored = try {
+            restorePins()
+        } catch (error: Throwable) {
+            Log.e("JuqOverlay", "핀 복원 실패", error)
+            false
+        }
+        if (!restored) {
             readings[0] = 0f
             activeSlot = 0
         }
@@ -434,6 +445,18 @@ class OverlayView(context: Context) : View(context) {
     // ---------------------------------------------------------------- drawing
 
     override fun onDraw(canvas: Canvas) {
+        // v3.5.1: drawing must never crash the overlay. A frame that fails is skipped and the cache
+        // is turned off, so the next frame draws the layers directly.
+        try {
+            drawDial(canvas)
+        } catch (error: Throwable) {
+            cacheDisabled = true
+            dropDialCache()
+            Log.e("JuqOverlay", "각도기 그리기 실패", error)
+        }
+    }
+
+    private fun drawDial(canvas: Canvas) {
         super.onDraw(canvas)
         val w = width
         val h = height
@@ -444,17 +467,27 @@ class OverlayView(context: Context) : View(context) {
         val cached = dialCache
         if (cached != null && cached.width == w && cached.height == h && !cached.isRecycled) {
             canvas.drawBitmap(cached, 0f, 0f, null)
-        } else if (pinching) {
+        } else if (pinching || cacheDisabled) {
             // A pinch changes the window size every frame, so rebuilding a full size bitmap here
             // would be the expensive path; draw the static layers directly for those few frames and
             // let the next settled frame build the cache.
             drawStaticLayers(canvas, w / 2f, h / 2f, radius)
         } else {
-            val fresh = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            drawStaticLayers(Canvas(fresh), w / 2f, h / 2f, radius)
-            dropDialCache()
-            dialCache = fresh
-            canvas.drawBitmap(fresh, 0f, 0f, null)
+            val fresh = try {
+                Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            } catch (error: Throwable) {
+                cacheDisabled = true
+                Log.e("JuqOverlay", "캐시 비트맵 생성 실패", error)
+                null
+            }
+            if (fresh == null) {
+                drawStaticLayers(canvas, w / 2f, h / 2f, radius)
+            } else {
+                drawStaticLayers(Canvas(fresh), w / 2f, h / 2f, radius)
+                dropDialCache()
+                dialCache = fresh
+                canvas.drawBitmap(fresh, 0f, 0f, null)
+            }
         }
 
         val cx = w / 2f
@@ -467,6 +500,7 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
         super.onSizeChanged(w, h, oldw, oldh)
+        cacheDisabled = false
         dropDialCache()
     }
 
@@ -731,8 +765,10 @@ class OverlayView(context: Context) : View(context) {
             badgeDotPaint.color = alphaColor(color, if (isActive) 255 else 210)
             canvas.drawCircle(rect.left + padding + dotRadius, centerY, dotRadius, badgeDotPaint)
             badgeTextPaint.color = if (isActive) alphaColor(PAPER, 255) else alphaColor(PAPER, 205)
+            // v3.5.1: never index past the cached labels, whatever state the readings are in.
+            val label = badgeLabels.getOrNull(row) ?: return@forEachIndexed
             canvas.drawText(
-                badgeLabels[row],
+                label,
                 rect.left + padding + dotSpace,
                 centerY + badgeTextPaint.textSize / 2.9f,
                 badgeTextPaint,

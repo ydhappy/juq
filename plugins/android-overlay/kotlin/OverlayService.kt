@@ -21,6 +21,7 @@ import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
@@ -100,6 +101,22 @@ class OverlayService : Service(), OverlayView.Listener {
 
         /** The tip closes itself after this long so it can never sit on the launcher unobserved. */
         const val TIP_AUTO_CLOSE_MS = 180_000L
+
+        /**
+         * Last failure seen while starting the overlay (v3.5.1). It is written into the persistent
+         * notification and reported to JS, so a device that could not show the dial says why instead
+         * of looking like the app simply closed itself.
+         */
+        @Volatile
+        var lastError: String? = null
+            private set
+
+        /** Records a startup failure without ever letting it reach the process crash handler. */
+        fun recordError(stage: String, error: Throwable) {
+            val message = "$stage: ${error.javaClass.simpleName}: ${error.message ?: "원인 미상"}"
+            lastError = message
+            Log.e("JuqOverlay", message, error)
+        }
 
         @Volatile
         var isRunning: Boolean = false
@@ -207,6 +224,12 @@ class OverlayService : Service(), OverlayView.Listener {
     /** ACTION_START arrived while the settings screen was still in front (M-6). */
     private var deferredShow: Boolean = false
 
+    /** One retry with the plain v3.4 geometry after a failure (v3.5.1). */
+    private var safeMode: Boolean = false
+
+    /** Set once the control bar could not be built, so a broken bar is not rebuilt every command. */
+    private var chipsBroken: Boolean = false
+
     private var tipAutoClose: Runnable? = null
 
     private var accentColor: Int = OverlayPrefs.DEFAULT_ACCENT_COLOR
@@ -234,6 +257,61 @@ class OverlayService : Service(), OverlayView.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        // v3.5.1: the foreground notification is posted first and on its own, so the system never
+        // kills this service for missing its startForeground() deadline because something below
+        // threw. Nothing that runs afterwards may take the process down.
+        if (!startForegroundSafely()) {
+            lastError = "포그라운드 알림을 게시하지 못했습니다."
+            stopSelf()
+            return
+        }
+        try {
+            bootOverlay()
+        } catch (error: Throwable) {
+            recordError("오버레이 초기화", error)
+            failOverlay(permissionMissing = !Settings.canDrawOverlays(this))
+        }
+    }
+
+    /**
+     * Posts the persistent notification with the special-use type, falling back to a plain one and
+     * then to a minimal one (v3.5.1). Returns false only when no notification could be posted at all.
+     */
+    private fun startForegroundSafely(): Boolean {
+        try {
+            createNotificationChannel()
+        } catch (error: Throwable) {
+            recordError("알림 채널", error)
+        }
+        val notification = try {
+            buildNotification()
+        } catch (error: Throwable) {
+            recordError("알림 생성", error)
+            buildFallbackNotification()
+        }
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            } else {
+                startForeground(NOTIFICATION_ID, notification)
+            }
+            return true
+        } catch (error: Throwable) {
+            recordError("포그라운드 전환", error)
+        }
+        // Some devices refuse the declared type (missing manifest merge, policy): a plain foreground
+        // service still keeps the overlay alive, so that is worth one more try.
+        return try {
+            startForeground(NOTIFICATION_ID, buildFallbackNotification())
+            true
+        } catch (error: Throwable) {
+            recordError("포그라운드 전환(재시도)", error)
+            false
+        }
+    }
+
+    /** The part of the startup that may fail on a particular device without killing the process. */
+    private fun bootOverlay() {
         isSuspended = false
         accentColor = OverlayPrefs.accentColor(this)
         textScale = OverlayPrefs.textScale(this)
@@ -241,19 +319,15 @@ class OverlayService : Service(), OverlayView.Listener {
         isLocked = OverlayPrefs.locked(this)
         padPx = dp(SURFACE_PADDING_DP)
         refreshMetrics()
-        createNotificationChannel()
-        val notification = buildNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(NOTIFICATION_ID, notification, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
-        } else {
-            startForeground(NOTIFICATION_ID, notification)
-        }
         // v3.5 (M-4): without the overlay permission no window can be attached. Report it instead of
         // telling the app "표시 중" while nothing is on screen.
         if (!Settings.canDrawOverlays(this)) {
             isRunning = false
             notifyState()
-            refreshNotification(failed = true)
+            refreshNotification(failed = true, permissionMissing = true)
+            // v3.5.1: leave the reason on screen as an ordinary, dismissible notification instead of
+            // letting it vanish with the service.
+            detachForegroundNotification()
             stopSelf()
             return
         }
@@ -263,11 +337,22 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        try {
+            handleCommand(intent)
+        } catch (error: Throwable) {
+            // v3.5.1: a command that cannot be carried out must never crash the service.
+            recordError("서비스 명령(${intent?.action ?: "재시작"})", error)
+            if (!isRunning) stopSelf()
+            return if (intent?.action == ACTION_STOP) START_NOT_STICKY else START_STICKY
+        }
+        // v3.5 (M-7): the system may restart the service after memory pressure; START_STICKY brings
+        // it back with a null intent, which restores the saved state.
+        return if (intent?.action == ACTION_STOP) START_NOT_STICKY else START_STICKY
+    }
+
+    private fun handleCommand(intent: Intent?) {
         when (intent?.action) {
-            ACTION_STOP -> {
-                stopSelf()
-                return START_NOT_STICKY
-            }
+            ACTION_STOP -> stopSelf()
 
             ACTION_SET_LOCKED -> setLocked(intent.getBooleanExtra(EXTRA_LOCKED, isLocked))
             ACTION_CLEAR_ANGLES -> clearReadings()
@@ -288,26 +373,31 @@ class OverlayService : Service(), OverlayView.Listener {
             // dial from the saved pins and window geometry.
             else -> requestShow()
         }
-        // v3.5 (M-7): the system may restart the service after memory pressure; START_STICKY brings
-        // it back with a null intent, which the branch above restores from the saved state.
-        return START_STICKY
     }
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onConfigurationChanged(newConfig: Configuration) {
         super.onConfigurationChanged(newConfig)
-        refreshMetrics()
-        normalizeProtractorSize()
-        clampProtractorPosition()
-        clampChipsPosition()
-        persistWindowGeometry()
+        try {
+            refreshMetrics()
+            normalizeProtractorSize()
+            clampProtractorPosition()
+            clampChipsPosition()
+            persistWindowGeometry()
+        } catch (error: Throwable) {
+            recordError("화면 구성 변경", error)
+        }
     }
 
     override fun onDestroy() {
         // The ✕ exit, the notification's "오버레이 끄기" and a system stop all pass here: store the
         // pins and the window geometry synchronously so the next run opens exactly on this state.
-        persistState(commit = true)
+        try {
+            persistState(commit = true)
+        } catch (error: Throwable) {
+            recordError("상태 저장", error)
+        }
         isRunning = false
         isSuspended = false
         deferredShow = false
@@ -363,12 +453,50 @@ class OverlayService : Service(), OverlayView.Listener {
         showOverlay()
     }
 
+    private fun showOverlay(): Boolean {
+        // v3.5.1: a window that cannot be attached on one device must never take the process down.
+        // The first failure is retried once in safe mode (plain v3.4 geometry, no insets).
+        return try {
+            attachOverlay()
+        } catch (error: Throwable) {
+            recordError("창 표시", error)
+            detachWindows()
+            safeMode = true
+            try {
+                attachOverlay()
+            } catch (second: Throwable) {
+                recordError("창 표시(안전 모드)", second)
+                failOverlay(permissionMissing = false)
+                false
+            }
+        }
+    }
+
+    /** Takes every window down and forgets the attach flags, keeping the readings and the state. */
+    private fun detachWindows() {
+        hideTip()
+        protractorView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Throwable) {
+            }
+        }
+        chipsView?.let { view ->
+            try {
+                windowManager.removeView(view)
+            } catch (_: Throwable) {
+            }
+        }
+        protractorAttached = false
+        chipsAttached = false
+    }
+
     /**
      * Attaches the dial and the control bar. Returns true when both windows are on screen; a window
      * that cannot be attached now (permission revoked, display switched) is reported as "not
      * running" instead of leaving the app believing the overlay is up (v3.5, M-4).
      */
-    private fun showOverlay(): Boolean {
+    private fun attachOverlay(): Boolean {
         refreshMetrics()
         if (!Settings.canDrawOverlays(this)) {
             failOverlay(permissionMissing = true)
@@ -386,7 +514,7 @@ class OverlayService : Service(), OverlayView.Listener {
             // view keeps its measured angles and window position while it is detached.
             // Detaching clears the view's listener, so it is restored before it goes back on screen.
             protractor.listener = this
-            protractor.surfacePadding = padPx
+            protractor.surfacePadding = if (safeMode) 0 else padPx
             protractor.accentColor = accentColor
             protractor.textScale = textScale
             protractor.locked = isLocked
@@ -434,7 +562,18 @@ class OverlayService : Service(), OverlayView.Listener {
         deferredShow = false
         notifyState()
         refreshNotification(failed = true, permissionMissing = permissionMissing)
+        // v3.5.1: the explanation stays as a normal notification the user can dismiss.
+        detachForegroundNotification()
         stopSelf()
+    }
+
+    /** Leaves the current notification in place while the service stops (v3.5.1). */
+    private fun detachForegroundNotification() {
+        try {
+            stopForeground(STOP_FOREGROUND_DETACH)
+        } catch (error: Throwable) {
+            recordError("포그라운드 해제", error)
+        }
     }
 
     /** Builds the dial window (not attached yet) and its starting position. */
@@ -442,41 +581,61 @@ class OverlayService : Service(), OverlayView.Listener {
         val view = OverlayView(this)
         view.listener = this
         view.locked = isLocked
-        view.surfacePadding = padPx
+        view.surfacePadding = if (safeMode) 0 else padPx
         view.accentColor = accentColor
         view.textScale = textScale
         view.alpha = if (isLocked) 0.92f else 1f
 
-        val minDial = dp(MIN_DIAL_DP)
-        val minWindow = minDial + padPx * 2
-        val maxWindow = max(minWindow, min(usableWidth(), usableHeight()))
-        val defaultDial = min((min(screenWidth, screenHeight) * 0.78f).toInt(), dp(460f))
-            .coerceAtLeast(minDial)
         // v3.4: the dial opens at the size and place it was left at, so the pins land on the same
         // spot of the map they were measured on. A saved size that no longer fits is clamped.
         // v3.5: the saved size is the window size; geometry saved by v3.4 or older (pad 0) stored
         // the dial itself, so it is converted instead of shrinking the dial by the new padding.
-        val saved = OverlayPrefs.savedDial(this)
-        sizePx = if (saved == null) {
-            (defaultDial + padPx * 2).coerceAtMost(maxWindow)
-        } else {
-            val savedWindow = saved.size + (padPx - saved.pad) * 2
-            savedWindow.coerceIn(minWindow, maxWindow)
+        // v3.5.1: the whole calculation is guarded - a device that reports an odd display size falls
+        // back to a centred dial that fits, instead of stopping the overlay with an exception.
+        val pad = if (safeMode) 0 else padPx
+        val left = if (safeMode) 0 else insetLeft
+        val top = if (safeMode) 0 else insetTop
+        val right = if (safeMode) 0 else insetRight
+        val bottom = if (safeMode) 0 else insetBottom
+        val width = screenWidth.coerceAtLeast(dp(240f))
+        val height = screenHeight.coerceAtLeast(dp(240f))
+        var windowSize: Int
+        var windowX: Int
+        var windowY: Int
+        try {
+            val minDial = dp(MIN_DIAL_DP)
+            val minWindow = minDial + pad * 2
+            val maxWindow = max(minWindow, min(width - left - right, height - top - bottom))
+            val defaultDial = min((min(width, height) * 0.78f).toInt(), dp(460f))
+                .coerceAtLeast(minDial)
+            val saved = OverlayPrefs.savedDial(this)
+            windowSize = if (saved == null) {
+                (defaultDial + pad * 2).coerceAtMost(maxWindow)
+            } else {
+                (saved.size + (pad - saved.pad) * 2).coerceIn(minWindow, maxWindow)
+            }
+            val desiredX = if (saved == null) (width - windowSize) / 2 else saved.x - (pad - saved.pad)
+            val desiredY = if (saved == null) (height - windowSize) / 2 else saved.y - (pad - saved.pad)
+            windowX = desiredX.coerceIn(left, max(left, width - right - windowSize))
+            windowY = desiredY.coerceIn(top, max(top, height - bottom - windowSize))
+        } catch (error: Throwable) {
+            recordError("원판 기하 계산", error)
+            val short = min(width, height)
+            windowSize = (short * 0.72f).toInt().coerceIn(min(dp(180f), short), short)
+            windowX = ((width - windowSize) / 2).coerceAtLeast(0)
+            windowY = ((height - windowSize) / 2).coerceAtLeast(0)
         }
-        val fallbackX = (screenWidth - sizePx) / 2
-        val fallbackY = (screenHeight - sizePx) / 2
-        val restoredX = if (saved == null) fallbackX else saved.x - (padPx - saved.pad)
-        val restoredY = if (saved == null) fallbackY else saved.y - (padPx - saved.pad)
+        sizePx = windowSize
         val params = WindowManager.LayoutParams(
-            sizePx,
-            sizePx,
+            windowSize,
+            windowSize,
             overlayWindowType(),
             baseWindowFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = clampDialX(restoredX)
-            y = clampDialY(restoredY)
+            x = windowX
+            y = windowY
         }
         if (isLocked) {
             params.flags = params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
@@ -544,6 +703,19 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun showTip() {
         if (tipAttached) return
+        // v3.5 (R-2): the card is a convenience, never a reason for the overlay to fail.
+        try {
+            showTipWindow()
+        } catch (error: Throwable) {
+            recordError("사용 팁 표시", error)
+            tipAttached = false
+            tipView = null
+            tipParams = null
+        }
+    }
+
+    private fun showTipWindow() {
+        if (tipAttached) return
         val view = tipView ?: OverlayTipView(this, OverlayPrefs.tipDismissed(this)).also { created ->
             created.onDismiss = { dontShowAgain -> closeTip(dontShowAgain) }
             tipView = created
@@ -552,9 +724,11 @@ class OverlayService : Service(), OverlayView.Listener {
             WindowManager.LayoutParams.MATCH_PARENT,
             WindowManager.LayoutParams.MATCH_PARENT,
             overlayWindowType(),
-            // v3.5 (R-1): focusable, so the system BACK key reaches the card and closes it. Without
-            // a focusable window the card could only be closed by the button inside it.
-            WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+            // v3.5.1: not focusable, exactly like v3.4. A focusable overlay window is one more
+            // system-facing difference on devices this app cannot be tested on, and the card already
+            // closes itself through ✕ · 확인 · a tap outside · the 180 s timer.
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
                 WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
             PixelFormat.TRANSLUCENT,
         ).apply { gravity = Gravity.CENTER }
@@ -562,7 +736,7 @@ class OverlayService : Service(), OverlayView.Listener {
         try {
             windowManager.addView(view, params)
             tipAttached = true
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // A window token that is not ready yet must never take the overlay down with it.
             tipAttached = false
         }
@@ -599,6 +773,20 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun createChips() {
+        if (chipsBroken) return
+        try {
+            buildChips()
+        } catch (error: Throwable) {
+            // v3.5.1: a bar that cannot be built leaves the dial usable instead of crashing.
+            recordError("메뉴바 생성", error)
+            chipsView = null
+            chipsParams = null
+            chipsAttached = false
+            chipsBroken = true
+        }
+    }
+
+    private fun buildChips() {
         // The whole bar drags the window; a short press still reaches the chip underneath.
         val container = ControlBar(this, ::beginBarDrag, ::moveBar, ::finishBarDrag).apply {
             orientation = LinearLayout.VERTICAL
@@ -746,6 +934,15 @@ class OverlayService : Service(), OverlayView.Listener {
     }
 
     private fun updateChips() {
+        try {
+            applyChipState()
+        } catch (error: Throwable) {
+            recordError("메뉴바 갱신", error)
+            chipsBroken = true
+        }
+    }
+
+    private fun applyChipState() {
         lockChip?.text = if (isLocked) "해제" else "잠금"
         lockChip?.setTextColor(
             if (isLocked) Color.parseColor("#FFD9A0") else Color.argb(235, 247, 250, 252),
@@ -1199,16 +1396,55 @@ class OverlayService : Service(), OverlayView.Listener {
             .setContentText(
                 when {
                     failed && permissionMissing -> "표시할 수 없음 — ‘다른 앱 위에 표시’ 권한을 확인해 주세요."
-                    failed -> "표시할 수 없음 — 잠시 후 앱에서 다시 켜 주세요."
+                    failed -> "표시할 수 없음 — ${failureNote()}"
                     paused -> "설정 화면에서 각도기를 잠시 숨겼습니다."
                     else -> "다른 앱 위에 각도기를 표시하는 중입니다."
                 },
             )
+            .setStyle(
+                // The failure reason is often longer than one line; a big text expands fully.
+                Notification.BigTextStyle().bigText(
+                    when {
+                        failed && permissionMissing -> "표시할 수 없음 — ‘다른 앱 위에 표시’ 권한을 확인해 주세요."
+                        failed -> "표시할 수 없음 — ${failureNote()}"
+                        else -> "다른 앱 위에 각도기를 표시하는 중입니다."
+                    },
+                ),
+            )
             .setContentIntent(contentIntent)
-            .setOngoing(true)
+            .setOngoing(!failed)
+            .setAutoCancel(failed)
             .setShowWhen(false)
             .setPriority(Notification.PRIORITY_LOW)
             .addAction(0, "오버레이 끄기", stopIntent)
+            .build()
+    }
+
+    /** One short line that says why the overlay could not be shown (v3.5.1). */
+    private fun failureNote(): String {
+        val detail = lastError?.take(160)
+        return if (detail.isNullOrBlank()) {
+            "잠시 후 앱에서 다시 켜 주세요."
+        } else {
+            "잠시 후 다시 켜 주세요. ($detail)"
+        }
+    }
+
+    /** The smallest notification that still satisfies startForeground() on any device (v3.5.1). */
+    @Suppress("DEPRECATION")
+    private fun buildFallbackNotification(): Notification {
+        val builder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            Notification.Builder(this)
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.ic_menu_compass)
+            .setContentTitle("360도 각도기")
+            .setContentText("오버레이를 준비하고 있습니다.")
+            .setOngoing(true)
+            .setShowWhen(false)
+            .setPriority(Notification.PRIORITY_LOW)
             .build()
     }
 
@@ -1220,7 +1456,8 @@ class OverlayService : Service(), OverlayView.Listener {
                 NOTIFICATION_ID,
                 buildNotification(isSuspended, failed, permissionMissing),
             )
-        } catch (_: Exception) {
+        } catch (error: Throwable) {
+            recordError("알림 갱신", error)
         }
     }
 }
