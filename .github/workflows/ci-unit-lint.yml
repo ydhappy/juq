@@ -1,0 +1,266 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 360도(juq) Android 자동테스트 1·2단계 — 매 푸시/PR 마다 리눅스 러너에서 몇 분 안에 끝난다.
+#
+#   1단계  Robolectric JVM 단위 테스트  (에뮬레이터 없음 · 가장 빠른 실패 신호)
+#   2단계  Android Lint (+ 프로젝트에 detekt 가 있으면 함께)
+#
+# 3단계(에뮬레이터 + Maestro + logcat)는 `emulator-smoke.yml` 이며 workflow_dispatch
+# 수동 실행 전용이다. 여기서는 절대 에뮬레이터를 띄우지 않는다.
+#
+# 이 저장소는 Expo prebuild 프로젝트라 `android/` 가 저장소에 없다(.gitignore).
+# 그래서 이 워크플로가 ① JS 의존성 설치 → ② `npx expo prebuild` 로 android/ 생성 →
+# ③ `scripts/prepare-android-unit-tests.sh` 로 Robolectric 설정·테스트 소스 주입 → ④ 테스트·Lint
+# 순서로 돈다. ③ 이 없으면 android-test/smoke 의 테스트는 아무 데도 붙지 않는다.
+#
+# 기준: templates/android-testing/ci-unit-lint.yml (2026-12-06 템플릿)
+# 자세한 설명: templates/android-testing/README.md
+# ─────────────────────────────────────────────────────────────────────────────
+name: Android CI (unit + lint)
+
+on:
+  push:
+    branches: [main, master, develop]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 같은 브랜치에서 새 푸시가 오면 이전 실행은 버린다(러너 낭비 방지).
+concurrency:
+  group: android-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"        # 이 앱의 릴리스 빌드(android-apk.yml)와 같은 JDK
+  NODE_VERSION: "22"        # Expo SDK 54 / RN 0.81
+  UNIT_TEST_TASK: testDebugUnitTest   # 라이브러리 모듈만 있으면 test 로 바꾼다
+  LINT_TASK: lintDebug                # 변형이 debug 뿐이 아니면 lint 로 바꾼다
+  CI: "true"
+  EXPO_NO_TELEMETRY: "1"
+  EXPO_NO_GIT_STATUS: "1"
+
+jobs:
+  unit-and-lint:
+    name: Stage 1·2 — Robolectric + Lint
+    runs-on: ubuntu-latest      # macOS 대비 분당 단가 1/10, 부팅 대기 없음
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      # ── 프로젝트 형태 자동 감지 ────────────────────────────────────────────
+      # 네이티브 Gradle(./gradlew) · android/ 가 커밋된 RN · Expo/RN prebuild
+      # 세 경우를 모두 받는다. 감지 결과는 아래 스텝들의 조건과 경로로 쓰인다.
+      - name: Detect project layout
+        id: layout
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          gradle_dir=""
+          needs_prebuild="false"
+          needs_node="false"
+
+          if [ -x ./gradlew ]; then
+            gradle_dir="."
+          elif [ -x ./android/gradlew ]; then
+            gradle_dir="android"
+          elif [ -f app.json ] || [ -f app.config.ts ] || [ -f app.config.js ] || [ -f app.config.mjs ]; then
+            gradle_dir="android"
+            needs_prebuild="true"
+            needs_node="true"
+          else
+            echo "::error::Gradle 프로젝트를 찾지 못했다 (./gradlew · ./android/gradlew · Expo app.json 모두 없음)."
+            exit 1
+          fi
+
+          pkg_manager="none"
+          if [ -f pnpm-lock.yaml ]; then
+            pkg_manager="pnpm"
+          elif [ -f yarn.lock ]; then
+            pkg_manager="yarn"
+          elif [ -f package-lock.json ]; then
+            pkg_manager="npm"
+          elif [ -f package.json ]; then
+            pkg_manager="npm"
+          fi
+
+          {
+            echo "gradle_dir=$gradle_dir"
+            echo "needs_prebuild=$needs_prebuild"
+            echo "needs_node=$needs_node"
+            echo "pkg_manager=$pkg_manager"
+          } >> "$GITHUB_OUTPUT"
+
+          {
+            echo "### 프로젝트 감지"
+            echo "| 항목 | 값 |"
+            echo "|---|---|"
+            echo "| Gradle 디렉터리 | \`$gradle_dir\` |"
+            echo "| Expo prebuild 필요 | $needs_prebuild |"
+            echo "| JS 패키지 매니저 | $pkg_manager |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up pnpm
+        if: steps.layout.outputs.pkg_manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        if: steps.layout.outputs.needs_node == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: ${{ steps.layout.outputs.pkg_manager }}
+
+      - name: Install JS dependencies
+        if: steps.layout.outputs.needs_node == 'true'
+        shell: bash
+        env:
+          PKG_MANAGER: ${{ steps.layout.outputs.pkg_manager }}
+        run: |
+          set -euo pipefail
+          case "$PKG_MANAGER" in
+            pnpm) pnpm install --frozen-lockfile ;;
+            yarn) yarn install --frozen-lockfile || yarn install ;;
+            npm)  npm ci || npm install ;;
+            *)    echo "::error::package.json 은 있는데 락파일이 없다. npm ci 로 진행할 수 없다." ; exit 1 ;;
+          esac
+
+      - name: Generate android/ (Expo prebuild)
+        if: steps.layout.outputs.needs_prebuild == 'true'
+        shell: bash
+        run: npx expo prebuild --platform android --non-interactive --no-install
+
+      # 1단계 테스트를 prebuild 산출물에 붙인다(Gradle testOptions·의존성 + 테스트 소스).
+      # android/ 는 커밋되지 않으므로 이 단계가 빠지면 테스트가 0건으로 "통과"한다.
+      - name: Prepare Android unit tests (Robolectric)
+        if: steps.layout.outputs.needs_prebuild == 'true'
+        shell: bash
+        run: bash scripts/prepare-android-unit-tests.sh
+
+      # Gradle 캐시·래퍼 검증·잡 요약을 한 번에. maven/gradle 캐시가 없으면 매번 3~5분 더 쓴다.
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      # ── 1단계: Robolectric JVM 단위 테스트 ──────────────────────────────────
+      - name: Stage 1 — Robolectric JVM unit tests
+        working-directory: ${{ steps.layout.outputs.gradle_dir }}
+        shell: bash
+        env:
+          # 테스트 소스가 정말 붙었는지 확인한다: 0건이면 초록불이어도 의미가 없다.
+          EXPECT_SMOKE_TESTS: ${{ steps.layout.outputs.needs_prebuild == 'true' && 'true' || 'false' }}
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew || true
+          ./gradlew "${UNIT_TEST_TASK}" --tests 'smoke.*' --stacktrace --console=plain
+
+          if [ "${EXPECT_SMOKE_TESTS}" = "true" ]; then
+            found=$(find . -path '*build/test-results/*' -name 'TEST-smoke*.xml' | wc -l)
+            if [ "$found" -eq 0 ]; then
+              echo "::error::smoke 테스트 결과 XML 이 없다 — 테스트가 실제로 돌지 않았다(scripts/prepare-android-unit-tests.sh 확인)."
+              exit 1
+            fi
+            echo "smoke 테스트 결과 파일: $found"
+          fi
+
+      # ── 2단계: Android Lint ─────────────────────────────────────────────────
+      # lintDebug 는 abortOnError 기본값이 true 라 Error/Fatal 이 있으면 exit 1 로 끝난다.
+      # 경고까지 막고 싶으면 모듈 build.gradle 의 lint { warningsAsErrors = true }.
+      - name: Stage 2 — Android Lint
+        working-directory: ${{ steps.layout.outputs.gradle_dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew "${LINT_TASK}" --stacktrace --console=plain
+
+      # detekt 설정 파일이 저장소에 있을 때만 돈다(없는 프로젝트에서 실패하지 않게).
+      - name: Stage 2b — detekt (설정이 있을 때만)
+        if: hashFiles('**/detekt.yml', '**/detekt.yaml', 'config/detekt/detekt.yml') != ''
+        working-directory: ${{ steps.layout.outputs.gradle_dir }}
+        shell: bash
+        run: |
+          set -o pipefail
+          ./gradlew detekt --stacktrace --console=plain
+
+      # ── 결과 요약: 실패해도 남긴다 ──────────────────────────────────────────
+      - name: Summarize results
+        if: always()
+        shell: bash
+        run: |
+          python3 - <<'PY'
+          import glob, os
+          import xml.etree.ElementTree as ET
+
+          out = []
+          out.append("### 테스트 결과")
+
+          files = glob.glob("**/build/test-results/**/TEST-*.xml", recursive=True)
+          if not files:
+              out.append("")
+              out.append("> :warning: JUnit XML 이 없다 — 테스트가 실제로 돌았는지 확인해라.")
+          else:
+              total = fail = err = skip = 0
+              for f in files:
+                  try:
+                      root = ET.parse(f).getroot()
+                  except Exception:
+                      continue
+                  total += int(root.get("tests") or 0)
+                  fail += int(root.get("failures") or 0)
+                  err += int(root.get("errors") or 0)
+                  skip += int(root.get("skipped") or 0)
+              out.append("")
+              out.append("| 테스트 | 실패 | 오류 | 건너뜀 | 파일 |")
+              out.append("|---:|---:|---:|---:|---:|")
+              out.append(f"| {total} | {fail} | {err} | {skip} | {len(files)} |")
+
+          lint_files = glob.glob("**/build/reports/lint-results-*.xml", recursive=True)
+          if lint_files:
+              e = w = 0
+              for f in lint_files:
+                  try:
+                      root = ET.parse(f).getroot()
+                  except Exception:
+                      continue
+                  for issue in root.findall("issue"):
+                      sev = issue.get("severity")
+                      if sev in ("Error", "Fatal"):
+                          e += 1
+                      elif sev == "Warning":
+                          w += 1
+              out.append("")
+              out.append("### Lint")
+              out.append("")
+              out.append("| Error/Fatal | Warning |")
+              out.append("|---:|---:|")
+              out.append(f"| {e} | {w} |")
+
+          body = "\n".join(out) + "\n"
+          summary = os.environ.get("GITHUB_STEP_SUMMARY")
+          if summary:
+              with open(summary, "a", encoding="utf-8") as fh:
+                  fh.write(body)
+          print(body)
+          PY
+
+      - name: Upload test & lint reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-ci-reports
+          path: |
+            **/build/reports/lint-results-*.xml
+            **/build/reports/lint-results-*.html
+            **/build/reports/lint-results-*.txt
+            **/build/reports/tests/**
+            **/build/test-results/**
+          if-no-files-found: warn
+          retention-days: 7

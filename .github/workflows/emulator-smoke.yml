@@ -1,0 +1,506 @@
+# ─────────────────────────────────────────────────────────────────────────────
+# 360도(juq) Android 자동테스트 3단계 — 에뮬레이터 + Maestro + logcat 스모크
+#
+#   언제:  workflow_dispatch 로 **손으로 돌릴 때만** (릴리스 전, 위험한 변경 뒤)
+#   무엇:  APK 설치 → SYSTEM_ALERT_WINDOW 허용 → Maestro 시나리오
+#          → adb logcat 으로 FATAL EXCEPTION / SIGSEGV / ANR 0건 판정
+#          → 스크린샷·logcat·JUnit 리포트 아티팩트 업로드
+#
+#   왜 분리하나: 에뮬레이터는 부팅만 1~3분, 러너 단가도 리눅스의 10배(macOS)다.
+#   매 푸시에 돌리면 무료 한도를 며칠 만에 태운다. 1·2단계는 `ci-unit-lint.yml` 이 맡는다.
+#
+# 이 저장소(Expo prebuild)에 맞춘 점:
+#   - `android/` 가 저장소에 없으므로 빌드 잡이 prebuild 부터 한다(ci 와 같은 경로).
+#   - app.config.ts 의 `buildArchs: ["arm64-v8a"]` 는 실기기용이다. GitHub 호스팅 에뮬레이터는
+#     x86_64 이므로, 이 워크플로의 빌드에서만 reactNativeArchitectures 를 에뮬레이터 ABI 로
+#     바꿔 끼운다(아래 "Match APK ABI to the emulator"). arm64 실기기 APK 는 android-apk.yml 몫이다.
+#   - 오버레이 앱이라 `grant_overlay: true` 가 기본: 설치는 되지만 "다른 앱 위에 표시" 권한이
+#     없으면 서비스가 창을 못 붙이고 스스로 멈춘다.
+#
+# 기준: templates/android-testing/emulator-smoke.yml (2026-12-06 템플릿)
+# ─────────────────────────────────────────────────────────────────────────────
+name: Android Emulator Smoke (Maestro + logcat)
+
+on:
+  workflow_dispatch:
+    inputs:
+      api_level:
+        description: "에뮬레이터 API 레벨 (34 또는 33 — 이 앱 minSdk 는 33)"
+        type: choice
+        options: ["34", "33"]
+        default: "34"
+
+      runs_on:
+        description: "러너 — ubuntu-latest(가장 싸고 빠름) / macos-15-intel(macOS x86_64, 분당 10배)"
+        type: choice
+        options:
+          - ubuntu-latest
+          - macos-15-intel
+          - macos-latest
+        default: ubuntu-latest
+
+      build_variant:
+        description: "APK 변형 — release 는 R8·서명 경로까지 확인한다(CI 임시 키로 서명)"
+        type: choice
+        options: ["debug", "release"]
+        default: "debug"
+
+      grant_overlay:
+        description: "SYSTEM_ALERT_WINDOW(다른 앱 위에 표시) 허용 — 360도는 반드시 켠다"
+        type: boolean
+        default: true
+
+      maestro_flow:
+        description: "실행할 Maestro 플로 경로"
+        type: string
+        default: ".maestro/maestro-smoke.yaml"
+
+      package_name:
+        description: "앱 패키지명 (비우면 APK 에서 자동 추출 · 이 앱은 com.app.juq)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-emulator-smoke
+  cancel-in-progress: true
+
+env:
+  JAVA_VERSION: "17"
+  NODE_VERSION: "22"
+  EXPO_NO_TELEMETRY: "1"
+  EXPO_NO_GIT_STATUS: "1"
+
+jobs:
+  # ───────────────────────────────────────────────────────────────────────────
+  # APK 는 값싼 ubuntu 러너에서 만든다. macOS 러너에서는 빌드하지 않는다.
+  # ───────────────────────────────────────────────────────────────────────────
+  build-apk:
+    name: APK 빌드 (ubuntu)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v7
+
+      - name: Detect project layout
+        id: layout
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ -x ./gradlew ]; then
+            gradle_dir="."
+            needs_prebuild="false"
+            needs_node="false"
+          elif [ -x ./android/gradlew ]; then
+            gradle_dir="android"
+            needs_prebuild="false"
+            needs_node="false"
+          elif [ -f app.json ] || [ -f app.config.ts ] || [ -f app.config.js ] || [ -f app.config.mjs ]; then
+            gradle_dir="android"
+            needs_prebuild="true"
+            needs_node="true"
+          else
+            echo "::error::Gradle 프로젝트를 찾지 못했다 (./gradlew · ./android/gradlew · Expo app.json 모두 없음)."
+            exit 1
+          fi
+
+          pkg_manager="none"
+          if [ -f pnpm-lock.yaml ]; then
+            pkg_manager="pnpm"
+          elif [ -f yarn.lock ]; then
+            pkg_manager="yarn"
+          elif [ -f package-lock.json ]; then
+            pkg_manager="npm"
+          elif [ -f package.json ]; then
+            pkg_manager="npm"
+          fi
+
+          {
+            echo "gradle_dir=$gradle_dir"
+            echo "needs_prebuild=$needs_prebuild"
+            echo "needs_node=$needs_node"
+            echo "pkg_manager=$pkg_manager"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }}
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      - name: Set up pnpm
+        if: steps.layout.outputs.pkg_manager == 'pnpm'
+        uses: pnpm/action-setup@v6
+
+      - name: Set up Node.js
+        if: steps.layout.outputs.needs_node == 'true'
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: ${{ steps.layout.outputs.pkg_manager }}
+
+      - name: Install JS dependencies
+        if: steps.layout.outputs.needs_node == 'true'
+        shell: bash
+        env:
+          PKG_MANAGER: ${{ steps.layout.outputs.pkg_manager }}
+        run: |
+          set -euo pipefail
+          case "$PKG_MANAGER" in
+            pnpm) pnpm install --frozen-lockfile ;;
+            yarn) yarn install --frozen-lockfile || yarn install ;;
+            npm)  npm ci || npm install ;;
+            *)    echo "::error::package.json 은 있는데 락파일이 없다." ; exit 1 ;;
+          esac
+
+      - name: Generate android/ (Expo prebuild)
+        if: steps.layout.outputs.needs_prebuild == 'true'
+        shell: bash
+        run: npx expo prebuild --platform android --non-interactive --no-install
+
+      # app.config.ts 의 buildArchs 는 arm64-v8a(실기기) 뿐이다. 러너 아키텍처에 맞춰 바꾸지 않으면
+      # x86_64 에뮬레이터에서 INSTALL_FAILED_NO_MATCHING_ABIS 로 끝난다.
+      - name: Match APK ABI to the emulator
+        if: steps.layout.outputs.needs_prebuild == 'true'
+        shell: bash
+        env:
+          GRADLE_DIR: ${{ steps.layout.outputs.gradle_dir }}
+          RUNS_ON: ${{ inputs.runs_on }}
+        run: |
+          set -euo pipefail
+          case "$RUNS_ON" in
+            macos-latest|macos-14|macos-15) arch="arm64-v8a" ;;
+            *) arch="x86_64" ;;
+          esac
+          props="$GRADLE_DIR/gradle.properties"
+          if grep -q '^reactNativeArchitectures=' "$props"; then
+            sed -i "s/^reactNativeArchitectures=.*/reactNativeArchitectures=$arch/" "$props"
+          else
+            printf '\nreactNativeArchitectures=%s\n' "$arch" >> "$props"
+          fi
+          echo "에뮬레이터용 ABI: $arch"
+          grep '^reactNativeArchitectures=' "$props"
+          {
+            echo "### 3단계 빌드"
+            echo ""
+            echo "| 항목 | 값 |"
+            echo "|---|---|"
+            echo "| 에뮬레이터 ABI | \`$arch\` |"
+            echo "| 변형 | \`${{ inputs.build_variant }}\` |"
+            echo "| API 레벨 | \`${{ inputs.api_level }}\` |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v6
+
+      - name: Build APK (${{ inputs.build_variant }})
+        working-directory: ${{ steps.layout.outputs.gradle_dir }}
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.build_variant }}
+        run: |
+          set -o pipefail
+          chmod +x ./gradlew || true
+
+          if [ "$VARIANT" = "release" ]; then
+            # release 는 R8 축소·난독화를 거치므로 debug 에서 안 나던 크래시(리플렉션·keep rule)를 잡는다.
+            # 저장소에 릴리스 키가 없어도 돌도록, CI 전용 일회성 키로 서명한다(비밀값 불필요).
+            # 이 저장소의 build.gradle 은 with-android-overlay 가 넣은 signingConfigs.release 를
+            # 쓰므로, AGP 주입 서명(-Pandroid.injected.signing.*)이 그 설정을 대체한다.
+            keytool -genkeypair -noprompt \
+              -keystore "$RUNNER_TEMP/ci-smoke.jks" \
+              -storepass ci-smoke-pass -keypass ci-smoke-pass \
+              -alias ci-smoke -keyalg RSA -keysize 2048 -validity 3650 \
+              -dname "CN=CI Smoke, O=CI, C=KR" >/dev/null 2>&1
+            ./gradlew assembleRelease \
+              -Pandroid.injected.signing.store.file="$RUNNER_TEMP/ci-smoke.jks" \
+              -Pandroid.injected.signing.store.password=ci-smoke-pass \
+              -Pandroid.injected.signing.key.alias=ci-smoke \
+              -Pandroid.injected.signing.key.password=ci-smoke-pass \
+              --stacktrace --console=plain
+          else
+            ./gradlew assembleDebug --stacktrace --console=plain
+          fi
+
+      # APK 한 개와 패키지명을 dist/ 에 모아 아티팩트로 넘긴다.
+      # 패키지명은 (1) 입력값 → (2) 병합 매니페스트 → (3) aapt2 순서로 확정한다.
+      - name: Collect APK and package name
+        shell: bash
+        env:
+          VARIANT: ${{ inputs.build_variant }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+        run: |
+          set -euo pipefail
+
+          mkdir -p dist
+
+          APK=$(find . -path "*/build/outputs/apk/${VARIANT}/*.apk" \
+                  ! -name "*androidTest*" ! -name "*-unsigned.apk" | head -n 1 || true)
+          if [ -z "$APK" ]; then
+            echo "::error::APK 를 찾지 못했다 (variant=$VARIANT). build/outputs/apk 아래 실제 파일:"
+            find . -path "*/build/outputs/apk/*" -name "*.apk" | sed 's/^/  /' || true
+            exit 1
+          fi
+          cp "$APK" dist/app.apk
+          echo "APK: $APK"
+
+          PKG="$INPUT_PACKAGE_NAME"
+
+          if [ -z "$PKG" ]; then
+            MANIFEST=$(find . -path "*merged_manifests*" -name "AndroidManifest.xml" \
+                        | grep -i "/${VARIANT}/" | head -n 1 || true)
+            if [ -n "$MANIFEST" ]; then
+              PKG=$(grep -m1 '<manifest' "$MANIFEST" | sed -n 's/.*package="\([^"]*\)".*/\1/p' | head -n 1 || true)
+              echo "패키지명 출처: $MANIFEST"
+            fi
+          fi
+
+          if [ -z "$PKG" ]; then
+            SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+            AAPT2=$(find "$SDK_ROOT/build-tools" -maxdepth 2 -name aapt2 -type f 2>/dev/null | sort -V | tail -n 1 || true)
+            if [ -n "$AAPT2" ]; then
+              PKG=$("$AAPT2" dump badging dist/app.apk | sed -n "s/^package: name='\([^']*\)'.*/\1/p" | head -n 1 || true)
+              echo "패키지명 출처: $AAPT2 dump badging"
+            fi
+          fi
+
+          if [ -z "$PKG" ]; then
+            echo "::error::패키지명을 알아내지 못했다. 워크플로 input 'package_name' 을 지정해라."
+            exit 1
+          fi
+
+          printf 'PACKAGE_NAME=%s\nAPK_VARIANT=%s\n' "$PKG" "$VARIANT" > dist/meta.env
+          cat dist/meta.env
+          ls -lh dist/app.apk
+          {
+            echo "### APK 준비"
+            echo "| 항목 | 값 |"
+            echo "|---|---|"
+            echo "| 변형 | \`$VARIANT\` |"
+            echo "| 패키지 | \`$PKG\` |"
+            echo "| 파일 | \`$(basename "$APK")\` ($(du -h dist/app.apk | cut -f1)) |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload APK for the emulator job
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-smoke-apk
+          path: dist/
+          if-no-files-found: error
+          retention-days: 3
+
+  # ───────────────────────────────────────────────────────────────────────────
+  # 에뮬레이터 + Maestro + logcat 판정
+  # ───────────────────────────────────────────────────────────────────────────
+  emulator-smoke:
+    name: Stage 3 — 에뮬레이터 스모크 (API ${{ inputs.api_level }})
+    needs: build-apk
+    runs-on: ${{ inputs.runs_on }}
+    timeout-minutes: 60
+
+    steps:
+      - name: Check out (Maestro 플로 파일 때문에 필요)
+        uses: actions/checkout@v7
+
+      - name: Download APK
+        uses: actions/download-artifact@v8
+        with:
+          name: android-smoke-apk
+          path: dist
+
+      - name: Set up JDK ${{ env.JAVA_VERSION }} (Maestro 는 JDK 17+ 필요)
+        uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: ${{ env.JAVA_VERSION }}
+
+      # 우분투는 KVM 을 열어야 에뮬레이터가 하드웨어 가속으로 뜬다(macOS 는 불필요).
+      - name: Enable KVM (ubuntu only)
+        if: startsWith(inputs.runs_on, 'ubuntu')
+        shell: bash
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' \
+            | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+
+      - name: Install Maestro CLI
+        shell: bash
+        run: |
+          set -euo pipefail
+          if ! command -v maestro >/dev/null 2>&1 && [ ! -x "$HOME/.maestro/bin/maestro" ]; then
+            curl -fsSL "https://get.maestro.mobile.dev" | bash
+          fi
+          echo "$HOME/.maestro/bin" >> "$GITHUB_PATH"
+          "$HOME/.maestro/bin/maestro" --version
+
+      # 러너 아키텍처에 맞는 시스템 이미지 아키텍처를 고른다.
+      #   Intel(x86_64) 러너 → x86_64 이미지 · Apple Silicon(macOS 14/15) → arm64-v8a 이미지
+      # 주의: GitHub 호스팅 arm64 macOS 러너는 중첩 가상화가 없어 에뮬레이터가 뜨지 않는다.
+      #       호스팅 macOS 가 필요하면 macos-15-intel 을 쓴다(README §6).
+      - name: Choose emulator architecture
+        shell: bash
+        env:
+          RUNS_ON: ${{ inputs.runs_on }}
+        run: |
+          set -euo pipefail
+          case "$RUNS_ON" in
+            macos-latest|macos-14|macos-15) arch="arm64-v8a" ;;
+            *) arch="x86_64" ;;
+          esac
+          echo "EMU_ARCH=$arch" >> "$GITHUB_ENV"
+          echo "에뮬레이터 아키텍처: $arch"
+
+      - name: Run emulator + Maestro + logcat gate
+        uses: ReactiveCircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api_level }}
+          target: google_apis
+          arch: ${{ env.EMU_ARCH }}
+          profile: pixel_6
+          avd-name: ci-smoke-${{ inputs.api_level }}
+          force-avd-creation: true
+          emulator-boot-timeout: 900
+          cores: 4
+          ram-size: 4096M
+          disable-animations: true
+          emulator-options: >-
+            -no-window -no-snapshot -noaudio -no-boot-anim
+            -gpu swiftshader_indirect -camera-back none
+            -netdelay none -netspeed full
+          working-directory: .
+          script: |
+            set -u
+            cd "${GITHUB_WORKSPACE:-.}"
+
+            . ./dist/meta.env
+            PKG="${INPUT_PACKAGE_NAME:-$PACKAGE_NAME}"
+            if [ -z "$PKG" ]; then echo "::error::패키지명이 비어 있다"; exit 1; fi
+            APK="dist/app.apk"
+            FLOW="${MAESTRO_FLOW:-.maestro/maestro-smoke.yaml}"
+
+            section() { printf '\n=== %s ===\n' "$1"; }
+            count() {
+              c=$(grep -c -E "$1" "$2" 2>/dev/null)
+              echo "${c:-0}"
+            }
+
+            section "0) 기기 상태"
+            adb devices
+            adb shell getprop ro.build.version.sdk || true
+            adb shell getprop ro.product.cpu.abi || true
+
+            section "1) APK 설치 — $APK ($PKG)"
+            adb wait-for-device
+            adb install -r -t -g "$APK" || { echo "::error::APK 설치 실패"; exit 1; }
+            if ! adb shell pm list packages | grep -qF "package:$PKG"; then
+              echo "::error::설치했는데 $PKG 가 기기에 없다"
+              adb shell pm list packages | grep -i "$(printf '%s' "$PKG" | cut -d. -f1)" || true
+              exit 1
+            fi
+
+            section "2) 특수 권한 (오버레이 앱 옵션)"
+            if [ "${GRANT_OVERLAY:-false}" = "true" ]; then
+              if adb shell appops set "$PKG" SYSTEM_ALERT_WINDOW allow; then
+                echo "SYSTEM_ALERT_WINDOW: allow"
+              else
+                echo "::warning::SYSTEM_ALERT_WINDOW 를 켜지 못했다 (매니페스트에 권한이 없을 수 있다)"
+              fi
+              adb shell appops get "$PKG" SYSTEM_ALERT_WINDOW || true
+            fi
+            adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS 2>/dev/null || true
+
+            section "3) logcat 비우기 (지금부터의 로그만 판정한다)"
+            adb logcat -c || true
+            adb logcat -b events -c || true
+
+            section "4) Maestro — $FLOW"
+            export PATH="$HOME/.maestro/bin:$PATH"
+            maestro --version
+            mkdir -p ci-artifacts/maestro
+            maestro test "$FLOW" \
+              -e APP_ID="$PKG" \
+              --test-output-dir ci-artifacts/maestro \
+              --format JUNIT --output ci-artifacts/maestro/junit.xml \
+              --no-ansi
+            MAESTRO_EXIT=$?
+            echo "Maestro 종료 코드: $MAESTRO_EXIT"
+
+            section "5) 증거 수집"
+            mkdir -p ci-artifacts
+            STAMP=$(date +%Y%m%d-%H%M%S)
+            adb exec-out screencap -p > "ci-artifacts/screen-$STAMP.png" 2>/dev/null \
+              || echo "::warning::마지막 화면 스크린샷을 뜨지 못했다"
+            adb logcat -d -v threadtime > ci-artifacts/logcat.txt 2>/dev/null || true
+            adb logcat -d -b events -v threadtime > ci-artifacts/logcat-events.txt 2>/dev/null || true
+            adb shell dumpsys activity activities > ci-artifacts/dumpsys-activities.txt 2>/dev/null || true
+            adb shell dumpsys package "$PKG" > ci-artifacts/dumpsys-package.txt 2>/dev/null || true
+
+            section "6) 판정 — FATAL EXCEPTION / SIGSEGV / ANR 0건"
+            # 프로세스 이름은 로그에서 15자로 잘린다(예: com.app.juq → 그대로, 긴 이름은 잘림).
+            PKG_TRUNC=$(printf '%s' "$PKG" | cut -c1-15)
+
+            # FATAL EXCEPTION 블록마다 뒤 12줄에 'Process: <패키지>' 가 있어야 앱 귀속 크래시다.
+            grep -A 12 "FATAL EXCEPTION" ci-artifacts/logcat.txt > ci-artifacts/fatal-blocks.txt 2>/dev/null || true
+
+            FATAL_APP=$(count "Process: ${PKG}([,: ]|$)" ci-artifacts/fatal-blocks.txt)
+            FATAL_ALL=$(count "FATAL EXCEPTION" ci-artifacts/fatal-blocks.txt)
+            SIGNAL_APP=$(count "Fatal signal [0-9]+.*\(${PKG_TRUNC}" ci-artifacts/logcat.txt)
+            ANR_APP=$(count "ANR in ${PKG}([ :(]|$)" ci-artifacts/logcat.txt)
+            ANR_EVT=$(count "am_anr.*${PKG}" ci-artifacts/logcat-events.txt)
+
+            FAIL=0
+            [ "$MAESTRO_EXIT" -ne 0 ] && FAIL=1
+            [ "$FATAL_APP" -ne 0 ] && FAIL=1
+            [ "$SIGNAL_APP" -ne 0 ] && FAIL=1
+            [ "$ANR_APP" -ne 0 ] && FAIL=1
+            [ "$ANR_EVT" -ne 0 ] && FAIL=1
+
+            verdict() { if [ "$1" -eq 0 ]; then echo "PASS"; else echo "FAIL"; fi; }
+
+            {
+              echo "### 3단계 에뮬레이터 스모크"
+              echo ""
+              echo "| 항목 | 값 | 판정 |"
+              echo "|---|---:|---|"
+              echo "| API 레벨 | ${API_LEVEL:-?} | — |"
+              echo "| 러너 | ${RUNS_ON:-?} | — |"
+              echo "| 패키지 | \`$PKG\` | — |"
+              echo "| Maestro 종료 코드 | $MAESTRO_EXIT | $(verdict "$MAESTRO_EXIT") |"
+              echo "| FATAL EXCEPTION (앱 귀속) | $FATAL_APP | $(verdict "$FATAL_APP") |"
+              echo "| Fatal signal / SIGSEGV (앱) | $SIGNAL_APP | $(verdict "$SIGNAL_APP") |"
+              echo "| ANR (main 버퍼) | $ANR_APP | $(verdict "$ANR_APP") |"
+              echo "| ANR (events 버퍼) | $ANR_EVT | $(verdict "$ANR_EVT") |"
+              echo ""
+              echo "> 참고: 로그 전체의 FATAL EXCEPTION 블록 수는 $FATAL_ALL 개다(다른 프로세스 포함)."
+            } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
+
+            if [ "$FAIL" -ne 0 ]; then
+              echo "::error::3단계 스모크 실패 — 위 표의 FAIL 항목을 확인해라"
+              echo "--- 앱 귀속 FATAL 블록 ---"
+              grep -B 2 -A 12 "Process: $PKG" ci-artifacts/fatal-blocks.txt 2>/dev/null || true
+              echo "--- 앱 귀속 ANR ---"
+              grep -E "ANR in $PKG|am_anr.*$PKG" ci-artifacts/logcat.txt ci-artifacts/logcat-events.txt 2>/dev/null || true
+              exit 1
+            fi
+            echo "3단계 스모크 통과: Maestro PASS · FATAL 0 · SIGSEGV 0 · ANR 0"
+        env:
+          GRANT_OVERLAY: ${{ inputs.grant_overlay }}
+          MAESTRO_FLOW: ${{ inputs.maestro_flow }}
+          INPUT_PACKAGE_NAME: ${{ inputs.package_name }}
+          API_LEVEL: ${{ inputs.api_level }}
+          RUNS_ON: ${{ inputs.runs_on }}
+
+      - name: Upload screenshots, logcat, Maestro report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-emulator-smoke-${{ inputs.api_level }}
+          path: ci-artifacts/**
+          if-no-files-found: warn
+          retention-days: 14
