@@ -34,8 +34,10 @@ concurrency:
 env:
   JAVA_VERSION: "17"        # 이 앱의 릴리스 빌드(android-apk.yml)와 같은 JDK
   NODE_VERSION: "22"        # Expo SDK 54 / RN 0.81
-  UNIT_TEST_TASK: testDebugUnitTest   # 라이브러리 모듈만 있으면 test 로 바꾼다
-  LINT_TASK: lintDebug                # 변형이 debug 뿐이 아니면 lint 로 바꾼다
+  # 단위 테스트·Lint 태스크 이름은 scripts/run-android-*.sh 의 기본값(:app:testDebugUnitTest,
+  # :app:lintDebug)을 쓴다. 모듈 이름 없이 돌리면 node_modules 의 Gradle 프로젝트까지 대상이 되어
+  # "No tests found" 로 실패하기 때문에 앱 모듈로 범위를 좁혀 두었다.
+  # 바꿔야 하면 워크플로 대신 스크립트 기본값을 고치거나, 아래 스텝 env 에 UNIT_TEST_TASK/LINT_TASK 를 준다.
   CI: "true"
   EXPO_NO_TELEMETRY: "1"
   EXPO_NO_GIT_STATUS: "1"
@@ -151,35 +153,25 @@ jobs:
         uses: gradle/actions/setup-gradle@v6
 
       # ── 1단계: Robolectric JVM 단위 테스트 ──────────────────────────────────
+      # 실행 로직은 scripts/run-android-unit-tests.sh 에 있다(앱 모듈 :app 로 범위를 좁힌다 —
+      # 모듈 없이 돌리면 node_modules 의 Gradle 프로젝트가 "No tests found" 로 실패한다).
+      # 워크플로를 다시 손대지 않고 스크립트만 고쳐 재실행할 수 있게 일부러 분리했다.
       - name: Stage 1 — Robolectric JVM unit tests
-        working-directory: ${{ steps.layout.outputs.gradle_dir }}
         shell: bash
         env:
+          GRADLE_DIR: ${{ steps.layout.outputs.gradle_dir }}
           # 테스트 소스가 정말 붙었는지 확인한다: 0건이면 초록불이어도 의미가 없다.
           EXPECT_SMOKE_TESTS: ${{ steps.layout.outputs.needs_prebuild == 'true' && 'true' || 'false' }}
-        run: |
-          set -o pipefail
-          chmod +x ./gradlew || true
-          ./gradlew "${UNIT_TEST_TASK}" --tests 'smoke.*' --stacktrace --console=plain
-
-          if [ "${EXPECT_SMOKE_TESTS}" = "true" ]; then
-            found=$(find . -path '*build/test-results/*' -name 'TEST-smoke*.xml' | wc -l)
-            if [ "$found" -eq 0 ]; then
-              echo "::error::smoke 테스트 결과 XML 이 없다 — 테스트가 실제로 돌지 않았다(scripts/prepare-android-unit-tests.sh 확인)."
-              exit 1
-            fi
-            echo "smoke 테스트 결과 파일: $found"
-          fi
+        run: bash scripts/run-android-unit-tests.sh "$GRADLE_DIR"
 
       # ── 2단계: Android Lint ─────────────────────────────────────────────────
       # lintDebug 는 abortOnError 기본값이 true 라 Error/Fatal 이 있으면 exit 1 로 끝난다.
       # 경고까지 막고 싶으면 모듈 build.gradle 의 lint { warningsAsErrors = true }.
       - name: Stage 2 — Android Lint
-        working-directory: ${{ steps.layout.outputs.gradle_dir }}
         shell: bash
-        run: |
-          set -o pipefail
-          ./gradlew "${LINT_TASK}" --stacktrace --console=plain
+        env:
+          GRADLE_DIR: ${{ steps.layout.outputs.gradle_dir }}
+        run: bash scripts/run-android-lint.sh "$GRADLE_DIR"
 
       # detekt 설정 파일이 저장소에 있을 때만 돈다(없는 프로젝트에서 실패하지 않게).
       - name: Stage 2b — detekt (설정이 있을 때만)
