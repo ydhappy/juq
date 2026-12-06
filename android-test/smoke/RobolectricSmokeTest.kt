@@ -104,11 +104,13 @@ class RobolectricSmokeTest {
         assertEquals("남서", OverlayView.compassPoint(225f))
         assertEquals("서", OverlayView.compassPoint(270f))
         assertEquals("북서", OverlayView.compassPoint(315f))
+        // 337.5° 이상은 북 구역이다(구현: (각도 + 22.5) / 45 반올림).
+        assertEquals("북", OverlayView.compassPoint(340f))
         assertEquals("북", OverlayView.compassPoint(359f))
 
         assertEquals("1) 120° 남동", OverlayView.formatLabel(0, 120f))
         // formatLabel 은 이미 스냅된 각도를 받는다는 전제다(다이얼은 항상 snapAngle 을 거친 값을 보여 준다).
-        assertEquals("3) 355° 북서", OverlayView.formatLabel(2, OverlayView.snapAngle(356f)))
+        assertEquals("3) 355° 북", OverlayView.formatLabel(2, OverlayView.snapAngle(356f)))
         assertEquals("3) 0° 북", OverlayView.formatLabel(2, OverlayView.snapAngle(359.6f)))
         assertEquals(3, OverlayView.MAX_READINGS)
     }
