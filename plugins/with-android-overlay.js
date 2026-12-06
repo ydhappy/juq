@@ -66,10 +66,21 @@ const MAIN_ACTIVITY_SNIPPET = `
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
+    // v3.5 (R-2): Home or recents leaves the settings screen — the 사용 팁 opened from that screen
+    // must not stay on top of the launcher.
+    OverlayService.dismissTipIfShown(this)
     // Home or recents leaves the settings screen: the next app icon tap must start the overlay.
     if (OverlayModule.settingsScreenActive) {
       OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
     }
+  }
+
+  override fun onStop() {
+    super.onStop()
+    // The app task is really hidden now: close a tip that is still up (R-2) and let a deferred
+    // "오버레이로 돌아가기" attach the windows only once the settings screen is out of the way (M-6).
+    OverlayService.dismissTipIfShown(this)
+    OverlayService.flushDeferredShow(this)
   }
 
   private fun resolveOverlayLaunch(forceOverlay: Boolean) {
@@ -297,6 +308,7 @@ function withOverlayMainActivity(config) {
     const requiredImports = [
       "import android.content.Intent",
       "import android.net.Uri",
+      "import android.os.Build",
       "import android.provider.Settings",
       `import ${pkg}.overlay.OverlayModule`,
       `import ${pkg}.overlay.OverlayService`,

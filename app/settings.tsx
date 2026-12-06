@@ -14,7 +14,6 @@ import {
   pauseSystemOverlay,
   setOverlaySettings,
   showOverlayTips,
-  startSystemOverlay,
   stopSystemOverlay,
   type OverlaySettings,
 } from "@/lib/native-overlay";
@@ -162,27 +161,22 @@ export default function SettingsScreen() {
   };
 
   // 사용 팁 다시 보기: 오버레이가 돌고 있으면 지금 바로 띄운다(체크박스는 저장된 상태 그대로).
+  // 홈·최근 앱·뒤로가기로 이 화면을 벗어나면 카드도 함께 닫힌다(v3.5, R-2).
   const reopenTips = useCallback(async () => {
     const shownNow = await showOverlayTips();
     setTipNote(
       shownNow
-        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기'를 누르면 닫힙니다."
+        ? "사용 팁을 화면 위에 다시 띄웠습니다. '확인 · 시작하기', ✕, 뒤로가기 중 하나로 닫을 수 있습니다."
         : "사용 팁을 다시 켰습니다. 다음에 오버레이가 시작될 때 표시됩니다.",
     );
   }, []);
 
-  // '오버레이로 돌아가기'와 Android 뒤로가기: 바뀐 설정으로 오버레이를 다시 띄우고 앱을 뒤로 보낸다.
+  // '오버레이로 돌아가기'와 Android 뒤로가기: 네이티브가 앱을 뒤로 보낸 뒤, 설정 화면이 가라앉으면
+  // 오버레이를 다시 띄운다(v3.5, M-6). 순서를 바꿔 JS에서 재우면 각도기가 설정 화면 위로 한 프레임 보인다.
   const leave = useCallback(async () => {
-    const started = await startSystemOverlay();
-    if (!started) {
-      // 권한이 없거나 네이티브 모듈이 없는 빌드: 앱 화면으로 돌아가 권한 안내를 보여 준다.
-      router.replace("/");
-      return;
-    }
     const moved = await moveTaskToBack();
     if (!moved) {
-      // 활동이 없어 앱을 내릴 수 없으면, 설정 화면 위에 오버레이가 남지 않게 다시 숨긴다.
-      await stopSystemOverlay();
+      // 액티비티가 없어 앱을 내릴 수 없으면: 설정 화면에만 머무르고 대체 화면으로 안내한다.
       router.replace("/");
     }
   }, [router]);

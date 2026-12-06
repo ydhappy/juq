@@ -1,6 +1,7 @@
 package __PACKAGE__.overlay
 
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.DashPathEffect
@@ -85,6 +86,15 @@ class OverlayView(context: Context) : View(context) {
         private val INK = Color.parseColor("#0D1B2A")
         private val PAPER = Color.parseColor("#F7FAFC")
 
+        /** The 120° guide always sits at these bearings; kept out of onDraw to avoid an allocation. */
+        private val SECTOR_ANGLES = intArrayOf(0, 120, 240)
+
+        /** 0·30·…·330 labels, built once instead of formatting a string on every frame. */
+        private val MAJOR_LABELS: Array<String> = Array(12) { index ->
+            val degree = index * 30
+            if (degree == 0) "북·0" else degree.toString()
+        }
+
         /** 70 % transparent: 255 × 0.3 ≈ 77. */
         private const val PIN_ALPHA = 77
 
@@ -124,6 +134,7 @@ class OverlayView(context: Context) : View(context) {
     var accentColor: Int = OverlayPrefs.DEFAULT_ACCENT_COLOR
         set(value) {
             field = value
+            dropDialCache()
             invalidate()
         }
 
@@ -131,6 +142,22 @@ class OverlayView(context: Context) : View(context) {
     var textScale: Float = OverlayPrefs.DEFAULT_TEXT_SCALE
         set(value) {
             field = value.coerceIn(OverlayPrefs.MIN_TEXT_SCALE, OverlayPrefs.MAX_TEXT_SCALE)
+            dropDialCache()
+            invalidate()
+        }
+
+    /**
+     * Transparent margin between the window edge and the dial (v3.5, M-1). The service makes the
+     * window "dial + 2 × surfacePadding" square, so a pinch whose second finger lands just outside
+     * the ring still reaches this view instead of panning the map. Everything is drawn centred in
+     * the padded window, so the angle, hub and pinch maths stay in the same coordinate system.
+     */
+    var surfacePadding: Int = 0
+        set(value) {
+            val next = value.coerceAtLeast(0)
+            if (field == next) return
+            field = next
+            dropDialCache()
             invalidate()
         }
 
@@ -170,6 +197,16 @@ class OverlayView(context: Context) : View(context) {
     private var preTouchReadings: Array<Float?>? = null
     private var preTouchActiveSlot: Int = -1
     private var lastPinchSize = 0f
+
+    /**
+     * v3.5 (M-10): ring, 120° guide, ticks and numbers never change while the dial is dragged, so
+     * they are drawn once into this bitmap and blitted per frame. It is thrown away when the size,
+     * the accent colour, the text scale or the surface padding changes.
+     */
+    private var dialCache: Bitmap? = null
+
+    /** "1) 120° 남동" lines of the badge, rebuilt only when the readings change. */
+    private val badgeLabels = ArrayList<String>(MAX_READINGS)
 
     private val ringPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -223,6 +260,7 @@ class OverlayView(context: Context) : View(context) {
             readings[0] = 0f
             activeSlot = 0
         }
+        refreshBadgeLabels()
     }
 
     /**
@@ -264,6 +302,22 @@ class OverlayView(context: Context) : View(context) {
 
     private fun sp(value: Float) = value * scaledDensity
 
+    /** Radius of the drawn dial inside the padded window. */
+    private fun dialRadius(w: Int, h: Int): Float =
+        (min(w, h) - surfacePadding * 2) / 2f - dp(6f)
+
+    private fun dropDialCache() {
+        dialCache?.recycle()
+        dialCache = null
+    }
+
+    private fun refreshBadgeLabels() {
+        badgeLabels.clear()
+        readings.forEachIndexed { index, value ->
+            if (value != null) badgeLabels.add(formatLabel(index, value))
+        }
+    }
+
     private fun alphaColor(color: Int, alpha: Int): Int =
         Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
 
@@ -300,6 +354,7 @@ class OverlayView(context: Context) : View(context) {
             readings[slot] = lastAngles[slot]
         }
         activeSlot = slot
+        refreshBadgeLabels()
         invalidate()
         notifyReadings()
         persistPins()
@@ -315,6 +370,7 @@ class OverlayView(context: Context) : View(context) {
         lastAngles[slot] = current
         readings[slot] = null
         if (activeSlot == slot) activeSlot = firstActiveSlot(excluding = slot)
+        refreshBadgeLabels()
         invalidate()
         notifyReadings()
         persistPins()
@@ -326,6 +382,7 @@ class OverlayView(context: Context) : View(context) {
         for (index in readings.indices) readings[index] = null
         for (index in lastAngles.indices) lastAngles[index] = 0f
         activeSlot = -1
+        refreshBadgeLabels()
         invalidate()
         notifyReadings()
         persistPins()
@@ -345,7 +402,10 @@ class OverlayView(context: Context) : View(context) {
         val changed = readings[slot] != snapped
         readings[slot] = snapped
         activeSlot = slot
-        if (changed) invalidate()
+        if (changed) {
+            refreshBadgeLabels()
+            invalidate()
+        }
         if (notify) {
             notifyReadings()
             persistPins()
@@ -375,18 +435,46 @@ class OverlayView(context: Context) : View(context) {
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val cx = width / 2f
-        val cy = height / 2f
-        val radius = min(width, height) / 2f - dp(6f)
+        val w = width
+        val h = height
+        if (w <= 0 || h <= 0) return
+        val radius = dialRadius(w, h)
         if (radius <= dp(20f)) return
 
-        drawRing(canvas, cx, cy, radius)
-        drawSectors(canvas, cx, cy, radius)
-        drawTicks(canvas, cx, cy, radius)
+        val cached = dialCache
+        if (cached != null && cached.width == w && cached.height == h && !cached.isRecycled) {
+            canvas.drawBitmap(cached, 0f, 0f, null)
+        } else if (pinching) {
+            // A pinch changes the window size every frame, so rebuilding a full size bitmap here
+            // would be the expensive path; draw the static layers directly for those few frames and
+            // let the next settled frame build the cache.
+            drawStaticLayers(canvas, w / 2f, h / 2f, radius)
+        } else {
+            val fresh = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            drawStaticLayers(Canvas(fresh), w / 2f, h / 2f, radius)
+            dropDialCache()
+            dialCache = fresh
+            canvas.drawBitmap(fresh, 0f, 0f, null)
+        }
+
+        val cx = w / 2f
+        val cy = h / 2f
         drawCentre(canvas, cx, cy)
         drawSweep(canvas, cx, cy, radius)
         drawHeadings(canvas, cx, cy, radius)
-        drawBadge(canvas, cx)
+        drawBadge(canvas, cx, w - surfacePadding * 2f)
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        dropDialCache()
+    }
+
+    /** Ring, 120° guide, ticks and numbers: the part of the dial that only changes on resize. */
+    private fun drawStaticLayers(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
+        drawRing(canvas, cx, cy, radius)
+        drawSectors(canvas, cx, cy, radius)
+        drawTicks(canvas, cx, cy, radius)
     }
 
     private fun drawRing(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
@@ -406,7 +494,7 @@ class OverlayView(context: Context) : View(context) {
         for (sector in 0 until 3) {
             canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
         }
-        for (angle in intArrayOf(0, 120, 240)) {
+        for (angle in SECTOR_ANGLES) {
             val radians = Math.toRadians(angle.toDouble())
             val x = cx + radius * sin(radians).toFloat()
             val y = cy - radius * cos(radians).toFloat()
@@ -418,7 +506,7 @@ class OverlayView(context: Context) : View(context) {
         for (sector in 0 until 3) {
             canvas.drawArc(rect, -90f + sector * 120f, 120f, false, sectorPaint)
         }
-        for (angle in intArrayOf(0, 120, 240)) {
+        for (angle in SECTOR_ANGLES) {
             val radians = Math.toRadians(angle.toDouble())
             val x = cx + radius * sin(radians).toFloat()
             val y = cy - radius * cos(radians).toFloat()
@@ -469,7 +557,7 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawLine(startX, startY, endX, endY, tickPaint)
 
             if (isMajor) {
-                val label = if (degree == 0) "북·0" else degree.toString()
+                val label = MAJOR_LABELS[degree / 30]
                 textPaint.textSize = sp((if (isCardinal) 11f else 9.5f) * textScale)
                 val labelRadius = radius - dp(if (isCardinal) 30f else 26f)
                 val labelX = cx + labelRadius * sinValue
@@ -506,10 +594,16 @@ class OverlayView(context: Context) : View(context) {
 
     /** Only the newest reading gets the wide sweep arc so three readings stay readable. */
     private fun drawSweep(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val newestIndex = readings.indices.lastOrNull { readings[it] != null } ?: return
-        val angle = readings[newestIndex] ?: return
+        // v3.5 (G-2): the sweep follows the reading the user is working on (the active slot), and
+        // falls back to the newest live slot when nothing is selected.
+        val index = if (activeSlot in readings.indices && readings[activeSlot] != null) {
+            activeSlot
+        } else {
+            readings.indices.lastOrNull { readings[it] != null } ?: return
+        }
+        val angle = readings[index] ?: return
         sweepPaint.strokeWidth = dp(2f)
-        sweepPaint.color = alphaColor(slotColor(newestIndex), 115)
+        sweepPaint.color = alphaColor(slotColor(index), 115)
         val sweepRect = RectF(
             cx - radius * 0.35f,
             cy - radius * 0.35f,
@@ -565,11 +659,10 @@ class OverlayView(context: Context) : View(context) {
         }
     }
 
-    private fun drawBadge(canvas: Canvas, cx: Float) {
-        val active = activeReadings()
-        val maxTextWidth = width.toFloat() - dp(58f)
+    private fun drawBadge(canvas: Canvas, cx: Float, contentWidth: Float) {
+        val maxTextWidth = contentWidth - dp(58f)
 
-        if (active.isEmpty()) {
+        if (badgeLabels.isEmpty()) {
             val label = "한 손가락: 각도 · 두 손가락: 확대 · 허브 드래그: 이동"
             badgeTextPaint.textAlign = Paint.Align.CENTER
             badgeTextPaint.textSize = sp(11.5f * textScale)
@@ -581,7 +674,7 @@ class OverlayView(context: Context) : View(context) {
                 textWidth = badgeTextPaint.measureText(label)
                 guard += 1
             }
-            val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dp(24f))
+            val badgeWidth = min(contentWidth - dp(6f), textWidth + dp(24f))
             val badgeHeight = sp(11.5f * textScale) + dp(16f)
             val top = dp(2f)
             val rect = RectF(cx - badgeWidth / 2f, top, cx + badgeWidth / 2f, top + badgeHeight)
@@ -595,20 +688,15 @@ class OverlayView(context: Context) : View(context) {
             return
         }
 
-        val labels = ArrayList<String>(active.size)
-        readings.forEachIndexed { index, value ->
-            if (value != null) labels.add(formatLabel(index, value))
-        }
-
         badgeTextPaint.textAlign = Paint.Align.LEFT
-        badgeTextPaint.textSize = sp((if (labels.size >= 3) 11.5f else 12.5f) * textScale)
+        badgeTextPaint.textSize = sp((if (badgeLabels.size >= 3) 11.5f else 12.5f) * textScale)
         var textWidth = 0f
-        labels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
+        badgeLabels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
         var guard = 0
         while (textWidth > maxTextWidth && badgeTextPaint.textSize > sp(7.5f) && guard < 24) {
             badgeTextPaint.textSize -= sp(0.4f)
             textWidth = 0f
-            labels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
+            badgeLabels.forEach { label -> textWidth = max(textWidth, badgeTextPaint.measureText(label)) }
             guard += 1
         }
 
@@ -616,8 +704,8 @@ class OverlayView(context: Context) : View(context) {
         val dotRadius = badgeTextPaint.textSize * 0.22f
         val padding = dp(9f)
         val dotSpace = dotRadius * 2f + dp(5f)
-        val badgeWidth = min(width.toFloat() - dp(6f), textWidth + dotSpace + padding * 2f)
-        val badgeHeight = lineHeight * labels.size + dp(8f)
+        val badgeWidth = min(contentWidth - dp(6f), textWidth + dotSpace + padding * 2f)
+        val badgeHeight = lineHeight * badgeLabels.size + dp(8f)
         val top = dp(2f)
         val rect = RectF(cx - badgeWidth / 2f, top, cx + badgeWidth / 2f, top + badgeHeight)
 
@@ -644,7 +732,7 @@ class OverlayView(context: Context) : View(context) {
             canvas.drawCircle(rect.left + padding + dotRadius, centerY, dotRadius, badgeDotPaint)
             badgeTextPaint.color = if (isActive) alphaColor(PAPER, 255) else alphaColor(PAPER, 205)
             canvas.drawText(
-                labels[row],
+                badgeLabels[row],
                 rect.left + padding + dotSpace,
                 centerY + badgeTextPaint.textSize / 2.9f,
                 badgeTextPaint,
@@ -685,6 +773,17 @@ class OverlayView(context: Context) : View(context) {
 
     private fun isOnHub(x: Float, y: Float): Boolean =
         hypot(x - width / 2f, y - height / 2f) <= hubRadius
+
+    /**
+     * v3.5 (M-2): a touch inside the drawn ring (with a small tolerance) may set an angle. The
+     * transparent margin around the dial does not, so a tap that looks like it landed on the map
+     * can never silently move the pin.
+     */
+    private fun isOnDial(x: Float, y: Float): Boolean {
+        val radius = dialRadius(width, height)
+        if (radius <= 0f) return false
+        return hypot(x - width / 2f, y - height / 2f) <= radius + dp(2f)
+    }
 
     private fun endDrag() {
         if (dragging) {
@@ -750,6 +849,7 @@ class OverlayView(context: Context) : View(context) {
                 for (index in readings.indices) readings[index] = saved[index]
                 activeSlot = preTouchActiveSlot
                 preTouchReadings = null
+                refreshBadgeLabels()
                 invalidate()
                 notifyReadings()
             }
@@ -796,7 +896,7 @@ class OverlayView(context: Context) : View(context) {
 
         if (isOnHub(event.x, event.y)) {
             draggingFromHub = true
-        } else {
+        } else if (isOnDial(event.x, event.y)) {
             // v3.3: the angle is no longer committed on the first touch. A tap sets it on release and
             // a drag sets it on the first move, so a pinch that happens to start on the dial leaves
             // the reading exactly where it was (it used to jump to the first finger and back).
@@ -804,6 +904,7 @@ class OverlayView(context: Context) : View(context) {
             preTouchReadings = readings.copyOf()
             preTouchActiveSlot = activeSlot
         }
+        // A touch on the transparent margin stays inert: no measurement, no tap commit.
         return true
     }
 

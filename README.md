@@ -39,13 +39,32 @@
 | 사용 팁 체크박스 | 켜면 저장, 끄면 저장 안 됨 | **체크 상태 그대로 저장**(켜면 다음부터 안 봄 · 끄면 다음에 다시 봄), 행 전체가 48dp 터치 영역 |
 | 저장 | 없음(앱을 끄면 각도 초기화) | **✕ 종료·서비스 종료 시 핀 상태 저장** — 번호별 켜짐/꺼짐·마지막 각도·활성 번호·각도기 크기·위치가 다음 실행에 그대로 복원 |
 
+## v3.5에서 달라진 점 (정밀분석 보고서 결함 수정)
+
+| 항목 | v3.4 | v3.5 |
+| --- | --- | --- |
+| 사용 팁 카드 (R-1) | 화면보다 커지면 확인 버튼이 잘려 **터치가 잠김** | 카드 높이를 화면에 맞추고 본문은 스크롤, **확인·✕·BACK·바깥 터치**로 항상 닫 |
+| 설정에서 띄운 팁 (R-2) | 홈으로 나가도 런처 위에 남음 | 홈·최근 앱·`오버레이로 돌아가기`·`onStop`에서 **자동으로 닫힘**, 3분 안전 타이머 |
+| 핀치 (M-1) | 둘째 손가락이 창 밖이면 지도로 빠짐 | 원판 둘레에 **48dp 투명 여유**를 둠 → 지도가 아니라 각도기가 받음 |
+| 원판 모서리 (M-2) | 투명 모서리 터치가 **각도를 몰래 바꿈** | 원 반경 밖 터치는 측정에 참여하지 않음 |
+| 잠금 (M-3·G-7) | 토글 명령이라 상태가 뒤집힐 수 있음 | **절대값 명령**(`SET_LOCKED`) + 잠금 상태 저장·복원 |
+| 창 부착 실패 (M-4) | 실패를 삼켜 "표시 중"인데 창이 없음 | `canDrawOverlays` 확인 · `addView` 실패 시 `isRunning=false` + 알림 문구 + 정지 |
+| ⚙️ 설정 진입 (M-5) | 숨긴 뒤 시작 → 차단되면 숨은 채 고정 | 창은 액티비티가 실제로 앞에 올 때 숨기고, 1.2초 내 안 열리면 복구 |
+| 설정 복귀 (M-6) | 설정 화면 위로 한 프레임 표시 | 네이티브가 앱을 뒤로 보낸 뒤(**onStop 이후**) 창을 다시 붙임 |
+| 서비스 정리 (M-7) | `START_NOT_STICKY` + 도달 불가 복구 분기 | `START_STICKY`, 널 인트ент면 저장된 핀·위치로 복원 |
+| 알림 권한 (M-8) | 선언만 하고 요청 없음 | Android 13+에서 1회 요청, 거부돼도 오버레이는 정상 동작 |
+| 시스템 바 (M-9) | 상태바·내비바·노치와 겹칠 수 있음 | `currentWindowMetrics` + `WindowInsets`로 클램프 |
+| 그리기 성능 (M-10) | 프레임마다 눈금 720줄 + 문자열 | 눈금·라벨·120° 가이드를 **Bitmap 캐시**, 배지 문자열도 값이 바뀔 때만 |
+| 칩 터치 (G-3) | 34dp | 보이는 알약은 그대로, **터치 영역 48dp** |
+| 그 밖 | — | sweep은 활성 슬롯 기준(G-2), 오류 문구 복구(G-5), `consumeLaunchMode` 실제 소비(G-6), 미리보기 잠금 존중(G-9), 메뉴바 위치 재클램프(G-17), 서명 검증·빈 키스토어 가드(G-13·G-14), 문서 드리프트(G-12) |
+
 ## 다운로드 (최신 릴리스 APK)
 
 ```
 https://github.com/ydhappy/juq/releases/latest/download/angle360.apk
 ```
 
-CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴리스에 `angle360.apk` 이름으로도 올려 두어 위 고정 링크로 받을 수 있습니다. (`angle360.apk`가 아직 없다면 `https://github.com/ydhappy/juq/releases/latest/download/juq-360-release.apk`를 사용하세요.)
+CI가 만드는 자산 이름도 `angle360.apk`이고, 위 고정 링크(`releases/latest/download/angle360.apk`)가 항상 최신 빌드를 가리킵니다.
 
 검증된 릴리스(2026-12-04, run `47354806216`, 릴리스 `apk-21`, 커밋 `d3c0484`): 두 자산 모두 **23,768,878 bytes(22.7MB)**, sha256 `b1ffbb7fb8bde39f0ecfc72f902af10e6737c167feaed1cf8841b42fde060ed8`, `com.app.juq` versionCode 1 / versionName 1.0.0, **minSdk 33 / targetSdk 36**, `apksigner` V2 서명 `CN=Juq 360`. APK 안에서 `lib/arm64-v8a`만 있고 `.so` 22개가 모두 deflate 압축, dex가 10.79MB(R8 적용, `:app:minifyReleaseWithR8` 로그 확인), `com.app.juq.overlay.OverlayModule`·`OverlayService`·`MainActivity` 등 keep 규칙 대상 클래스가 남아 있고, JS 번들에 `360도 설정`·`앱 종료`·`pauseOverlay`·`exitApp`이 포함된 것을 확인했습니다.
 
@@ -147,46 +166,24 @@ CI가 만드는 원본 자산 이름은 `juq-360-release.apk`이고, 같은 릴�
 ### APK 파일 이름 (`angle360.apk`)
 
 - 저장소의 `package.json`·README·로컬 빌드는 **`angle360.apk`** 를 사용합니다.
-- CI 워크플로는 아직 `juq-360-release.apk`로 게시합니다. 워크플로의 파일 이름을 `angle360.apk`로 바꾸려면 `.github/workflows/android-apk.yml`의 아래 두 곳만 수정하면 됩니다(저장소 `workflows` 권한이 있는 계정으로 직접 수정해야 합니다).
-  - **21번째 줄** `env:` 블록: `APK_NAME: juq-360-release.apk` → `APK_NAME: angle360.apk`
-  - **185번째 줄** 릴리스 본문의 다운로드 문구(선택)
-- 그 전까지는 빌드가 끝난 뒤 같은 릴리스에 `angle360.apk` 이름으로 자산을 한 번 더 올려 `releases/latest/download/angle360.apk` 고정 링크를 유지합니다.
+- CI 워크플로(`.github/workflows/android-apk.yml`)도 `env.APK_NAME: angle360.apk`로 빌드 결과를 그 이름으로 게시하고, 릴리스 본문·job summary의 다운로드 링크도 같은 이름을 씁니다.
 
 ### 서명 키 (업데이트 설치)
 
-- 현재 워크플로는 **실행마다 임시 릴리스 키를 새로 만듭니다**. 그래서 이전 빌드 위에 덮어 설치하면 서명이 달라 `INSTALL_FAILED_UPDATE_INCOMPATIBLE`이 납니다. 앱을 지우고 설치하거나, 아래처럼 키를 고정해야 매번 지우지 않고 업데이트할 수 있습니다.
-- **현재 워크플로가 지원하는 Secret은 `JUQ_KEYSTORE_PASSWORD` 하나뿐입니다.** `JUQ_KEYSTORE_BASE64`를 읽는 단계는 없습니다. 키를 고정하려면 ① 고정 키스토어를 만들어 Secret에 넣고 ② 워크플로의 “Create release signing keystore” 단계를 디코드 방식으로 바꿔야 합니다(②는 `workflows` 권한 필요).
+- 워크플로는 **`JUQ_KEYSTORE_BASE64`**(PKCS12 키스토어의 base64)를 디코드해 그 키로 서명합니다. Secret이 비어 있으면 0바이트 키스토어가 만들어져 gradle 내부 오류로만 보이므로, 워크플로가 먼저 빈 값인지 검사하고 `exit 1`로 멈춥니다.
+- 서명 확인은 고정된 DN 문자열(`CN=…`) 하나에 의존하지 않고, **키스토어의 실제 인증서 주체와 `apksigner verify --print-certs` 결과를 비교**합니다. 서명이 다를 때만 `zipalign -P 16` + `apksigner sign`으로 다시 서명하고, 마지막에 `apksigner verify`와 `zipalign -c -P 16`으로 확인합니다.
+- 현재 릴리스 키의 인증서 주체는 **`CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR`** 이고, 그 키로 서명된 APK 위에 새 빌드를 덮어 설치할 수 있습니다.
 
 ```bash
-# ① 고정 키스토어 만들기 (한 번만, 이 파일을 잃어버리면 이후 업데이트 불가)
+# 고정 키스토어 만들기 (한 번만, 이 파일을 잃어버리면 이후 업데이트 불가)
 keytool -genkeypair -keystore juq-release.jks -storetype PKCS12 -alias juq \
   -keyalg RSA -keysize 2048 -validity 10000 \
-  -dname "CN=Juq 360, OU=Juq, O=Juq, L=Seoul, ST=Seoul, C=KR"
+  -dname "CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR"
 base64 -w0 juq-release.jks   # → GitHub Secret JUQ_KEYSTORE_BASE64
 # 비밀번호 → GitHub Secret JUQ_KEYSTORE_PASSWORD
 ```
 
-```yaml
-# ② .github/workflows/android-apk.yml 의 "Create release signing keystore" 단계 교체
-- name: Create release signing keystore
-  env:
-    KEYSTORE_BASE64: ${{ secrets.JUQ_KEYSTORE_BASE64 }}
-  run: |
-    set -euo pipefail
-    if [ -n "${KEYSTORE_BASE64:-}" ]; then
-      echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/juq-release.jks"
-    else
-      PASS="${KEYSTORE_PASSWORD:-juq360release}"
-      keytool -genkeypair -v -keystore "$RUNNER_TEMP/juq-release.jks" \
-        -storetype PKCS12 -alias juq -keyalg RSA -keysize 2048 -validity 10000 \
-        -storepass "$PASS" -keypass "$PASS" \
-        -dname "CN=Juq 360, OU=Juq, O=Juq, L=Seoul, ST=Seoul, C=KR"
-    fi
-```
-
-> 인증서 주체(CN)는 워크플로의 `apksigner verify | grep "CN=Juq 360"` 검사와 맞춰야 하므로 위 `-dname`을 그대로 쓰는 것이 안전합니다.
-
-- 로컬 빌드용 키스토어는 `expo prebuild` 때 `android/app/juq-release.jks`로 자동 생성되며(`CN=yudami`, 별칭 `juq`, 기본 패스프레이즈 `juq360release`, `JUQ_KEYSTORE_PASSWORD`·`JUQ_KEY_ALIAS`로 덮어쓰기 가능) CI 키와는 별개입니다.
+- 로컬 빌드용 키스토어는 `expo prebuild` 때 `android/app/juq-release.jks`로 자동 생성되며(`CN=yudami`, 별칭 `juq`, 기본 패스프레이즈 `juq360release`, `JUQ_KEYSTORE_PASSWORD`·`JUQ_KEY_ALIAS`로 덮어쓰기 가능) CI 키와 같은 주체입니다.
 
 ### 빌드 트러블슈팅
 

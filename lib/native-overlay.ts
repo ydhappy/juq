@@ -1,4 +1,10 @@
-import { NativeEventEmitter, NativeModules, Platform, type EventSubscription } from "react-native";
+import {
+  NativeEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
+  Platform,
+  type EventSubscription,
+} from "react-native";
 
 export type OverlayState = {
   /** The native Android overlay module exists in this build. */
@@ -145,6 +151,26 @@ export async function startSystemOverlay(): Promise<boolean> {
   try {
     return await nativeOverlay.startOverlay();
   } catch {
+    return false;
+  }
+}
+
+/**
+ * Asks once for the Android 13+ notification permission (v3.5, M-8). The foreground service keeps
+ * running without it — only its persistent notification, with the "오버레이 끄기" action, would be
+ * hidden — so a refusal never blocks the overlay.
+ */
+export async function ensureNotificationPermission(): Promise<boolean> {
+  if (Platform.OS !== "android") return true;
+  const apiLevel = typeof Platform.Version === "number" ? Platform.Version : Number.parseInt(String(Platform.Version), 10);
+  if (!Number.isFinite(apiLevel) || apiLevel < 33) return true;
+  try {
+    const granted = await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    if (granted) return true;
+    const asked = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS);
+    return asked === PermissionsAndroid.RESULTS.GRANTED;
+  } catch {
+    // A build without the declaration, or a device that answers late: the overlay still works.
     return false;
   }
 }

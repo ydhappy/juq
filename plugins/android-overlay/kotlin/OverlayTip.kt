@@ -11,34 +11,45 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
+import android.view.KeyEvent
 import android.view.View
 import android.widget.CheckBox
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import android.widget.TextView
 import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.sin
 
 /**
- * v3.4 first-run 사용 팁.
+ * v3.5 first-run 사용 팁.
  *
  * A modal card shown on top of the protractor the first time the overlay starts, and again whenever
  * the settings screen asks for it. The four gestures are drawn with [Canvas] (dial + finger, pinch,
  * the 1·2·3 chips, the draggable menu bar) instead of being described in prose, so the whole thing is
  * understood at a glance.
  *
+ * v3.5 fixed the way this card could lock the phone (R-1):
+ * - the card never grows taller than the screen: [CardLayout] clamps it to the window height and the
+ *   gesture list sits in a [ScrollView], so on a short screen (landscape, split screen, foldable)
+ *   the content scrolls instead of being cut off;
+ * - "확인 · 시작하기" lives **outside** the scroll area at the bottom of the card, so it is always
+ *   reachable even when the list has to scroll;
+ * - ✕ at the top right, a tap outside the card, and the system BACK key all close the card exactly
+ *   like 확인 does, so no state can leave the user stuck behind the scrim.
+ *
  * The card fills the screen with a dim scrim that swallows touches, so nothing underneath (the
  * dial, the map) can be operated while the tip is up. "다시 보지 않기" starts from the saved state
- * ([OverlayPrefs.KEY_TIP_DISMISSED], passed in as [initialDontShowAgain]) and 확인 writes the
- * checkbox back exactly as it is, so ticking or clearing it both take effect on the next run.
+ * ([OverlayPrefs.KEY_TIP_DISMISSED], passed in as [initialDontShowAgain]) and every closing path
+ * writes the checkbox back exactly as it is, so ticking or clearing it both take effect.
  */
 class OverlayTipView(
     context: Context,
     initialDontShowAgain: Boolean = false,
 ) : FrameLayout(context) {
 
-    /** Called with the checkbox state when "확인 · 시작하기" is pressed. */
+    /** Called with the checkbox state when the card is closed by 확인 · ✕ · BACK · outside tap. */
     var onDismiss: ((Boolean) -> Unit)? = null
 
     private val density = resources.displayMetrics.density
@@ -48,48 +59,95 @@ class OverlayTipView(
     private val rowBackground = GradientDrawable().apply {
         cornerRadius = dp(12f).toFloat()
     }
+    private val card = CardLayout(context)
+    private val illustration = TipIllustration(context)
+
+    /** Height of the gesture picture; shrinks on short screens so the card fits without scrolling. */
+    private val illustrationParams = LinearLayout.LayoutParams(
+        LinearLayout.LayoutParams.MATCH_PARENT,
+        dp(248f),
+    )
 
     private fun dp(value: Float): Int = (value * density).toInt()
 
     init {
         setBackgroundColor(Color.argb(176, 4, 10, 18))
         isClickable = true
-        // Taps on the scrim are swallowed here so they never reach the dial or the map below.
-        setOnClickListener { }
+        isFocusable = true
+        isFocusableInTouchMode = true
+        // A tap outside the card closes it, so the scrim can never become a dead end.
+        setOnClickListener { dismiss() }
 
-        val card = LinearLayout(context).apply {
+        card.apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(20f), dp(18f), dp(20f), dp(16f))
+            setPadding(dp(20f), dp(14f), dp(20f), dp(14f))
             background = GradientDrawable().apply {
                 cornerRadius = dp(24f).toFloat()
                 setColor(Color.parseColor("#F7FAFC"))
                 setStroke(dp(1.5f), Color.parseColor("#22D3EE"))
             }
+            isClickable = true
+            // Taps on the card itself must not fall through to the scrim listener above.
+            setOnClickListener { }
         }
 
+        val titleColumn = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(
+                TextView(context).apply {
+                    text = "360도 사용 팁"
+                    setTextColor(Color.parseColor("#0D1B2A"))
+                    textSize = 21f
+                    typeface = Typeface.DEFAULT_BOLD
+                    letterSpacing = -0.01f
+                },
+            )
+            addView(
+                TextView(context).apply {
+                    text = "손가락 세 가지만 익히면 바로 씁니다"
+                    setTextColor(Color.parseColor("#5A6B7A"))
+                    textSize = 12f
+                    setPadding(0, dp(3f), 0, 0)
+                },
+            )
+        }
+        val closeButton = TextView(context).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#0D1B2A"))
+            textSize = 16f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(Color.parseColor("#EEF4F8"))
+                setStroke(dp(1f), Color.parseColor("#D6DEE5"))
+            }
+            isClickable = true
+            isFocusable = true
+            contentDescription = "사용 팁 닫기"
+            // 48dp touch target; the visible circle is smaller than that.
+            minimumWidth = dp(48f)
+            minimumHeight = dp(48f)
+            setOnClickListener { dismiss() }
+        }
+        val headerRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.TOP
+            addView(
+                titleColumn,
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f),
+            )
+            addView(
+                closeButton,
+                LinearLayout.LayoutParams(dp(48f), dp(48f)).apply { marginStart = dp(8f) },
+            )
+        }
         card.addView(
-            TextView(context).apply {
-                text = "360도 사용 팁"
-                setTextColor(Color.parseColor("#0D1B2A"))
-                textSize = 21f
-                typeface = Typeface.DEFAULT_BOLD
-                letterSpacing = -0.01f
-            },
-        )
-        card.addView(
-            TextView(context).apply {
-                text = "손가락 세 가지만 익히면 바로 씁니다"
-                setTextColor(Color.parseColor("#5A6B7A"))
-                textSize = 12f
-                setPadding(0, dp(3f), 0, dp(10f))
-            },
-        )
-        card.addView(
-            TipIllustration(context),
+            headerRow,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(248f),
-            ),
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(8f) },
         )
 
         dontShowAgain.apply {
@@ -142,14 +200,39 @@ class OverlayTipView(
             }
         }
         updateDontShowRow()
+
+        // Everything above the button scrolls when the screen is too short for the whole card.
+        val body = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            addView(illustration, illustrationParams)
+            addView(
+                dontShowRow,
+                LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT,
+                ).apply { topMargin = dp(12f) },
+            )
+        }
+        val scroll = ScrollView(context).apply {
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            isVerticalScrollBarEnabled = false
+            addView(
+                body,
+                FrameLayout.LayoutParams(
+                    FrameLayout.LayoutParams.MATCH_PARENT,
+                    FrameLayout.LayoutParams.WRAP_CONTENT,
+                ),
+            )
+        }
         card.addView(
-            dontShowRow,
+            scroll,
             LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT,
-            ).apply { topMargin = dp(12f) },
+            ),
         )
 
+        // Outside the scroll area: this button is always on screen, whatever the card height is.
         card.addView(
             TextView(context).apply {
                 text = "확인 · 시작하기"
@@ -171,11 +254,46 @@ class OverlayTipView(
             ).apply { topMargin = dp(10f) },
         )
 
-        val cardParams = LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
-            gravity = Gravity.CENTER
-            setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
+        addView(
+            card,
+            LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.CENTER
+                setMargins(dp(16f), dp(16f), dp(16f), dp(16f))
+            },
+        )
+    }
+
+    /**
+     * The window is MATCH_PARENT, so its measured height is the usable screen height. The card is
+     * clamped to that (minus the outer margins) and the gesture picture shrinks first, which keeps
+     * the card inside the screen on landscape phones and foldables without any scrolling at all.
+     */
+    override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+        val available = MeasureSpec.getSize(heightMeasureSpec)
+        if (available > 0) {
+            val limit = (available - dp(32f)).coerceAtLeast(dp(200f))
+            card.maxCardHeight = limit
+            val pictureHeight = (limit - dp(300f)).coerceIn(dp(96f), dp(248f))
+            if (illustrationParams.height != pictureHeight) {
+                illustrationParams.height = pictureHeight
+            }
         }
-        addView(card, cardParams)
+        super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // The window is focusable so the system BACK key reaches this view.
+        requestFocus()
+    }
+
+    /** Back closes the card just like 확인 — the system back key must never be a dead end. */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+            if (event.action == KeyEvent.ACTION_UP) dismiss()
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     /** Fill and outline follow the checkbox, so the chosen state is visible before 확인 is pressed. */
@@ -201,6 +319,35 @@ class OverlayTipView(
     private fun dismiss() {
         val result = dontShowAgain.isChecked
         onDismiss?.invoke(result)
+    }
+
+    /**
+     * The card itself. A vertical [LinearLayout] that never measures taller than
+     * [maxCardHeight]: first with AT_MOST so a short card still wraps its content, then exactly at
+     * the limit when the content is taller, which makes the inner ScrollView shrink and scroll
+     * while the 확인 button below it stays on screen.
+     */
+    private class CardLayout(context: Context) : LinearLayout(context) {
+
+        var maxCardHeight: Int = Int.MAX_VALUE
+
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            val limit = maxCardHeight
+            if (limit <= 0 || limit == Int.MAX_VALUE) {
+                super.onMeasure(widthMeasureSpec, heightMeasureSpec)
+                return
+            }
+            super.onMeasure(
+                widthMeasureSpec,
+                MeasureSpec.makeMeasureSpec(limit, MeasureSpec.AT_MOST),
+            )
+            if (measuredHeight > limit) {
+                super.onMeasure(
+                    widthMeasureSpec,
+                    MeasureSpec.makeMeasureSpec(limit, MeasureSpec.EXACTLY),
+                )
+            }
+        }
     }
 
     /** The four gesture pictures plus their short captions, drawn by hand. */
@@ -381,7 +528,8 @@ class OverlayTipView(
                         title.color = Color.parseColor("#7C8B98")
                     }
                 }
-                title.textSize = dp(9f)
+                // v3.5 (G-10): the chip number follows the system font scale like every other label.
+                title.textSize = sp(9f)
                 canvas.drawText(
                     "${slot + 1}",
                     rect.centerX(),

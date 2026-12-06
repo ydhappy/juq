@@ -41,7 +41,7 @@ const env = {
 const config: ExpoConfig = {
   name: env.appName,
   slug: env.appSlug,
-  version: "3.4.0",
+  version: "3.5.0",
   orientation: "portrait",
   icon: "./assets/images/icon.png",
   scheme: env.scheme,
@@ -64,7 +64,12 @@ const config: ExpoConfig = {
     edgeToEdgeEnabled: true,
     predictiveBackGestureEnabled: false,
     package: env.androidPackage,
-    versionCode: Math.max(Number(process.env.GITHUB_RUN_NUMBER || 1) + 100, 100),
+    // CI passes GITHUB_RUN_NUMBER + 100 so every release outranks the previous one. A local build
+    // can set JUQ_VERSION_CODE to build on top of the released APK instead of falling back to 101
+    // (v3.5, G-11).
+    versionCode: process.env.JUQ_VERSION_CODE
+      ? Math.max(Number(process.env.JUQ_VERSION_CODE), 100)
+      : Math.max(Number(process.env.GITHUB_RUN_NUMBER || 1) + 100, 100),
     permissions: ["SYSTEM_ALERT_WINDOW"],
   },
   web: {

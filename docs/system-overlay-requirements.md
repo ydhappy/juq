@@ -51,10 +51,10 @@ APK는 Android 13(API 33) 이상 + `arm64-v8a` 전용이며, `expo-build-propert
 
 ### 설정 화면 동안 오버레이 숨김
 
-- ⚙️를 누르면 `OverlayService`가 앱 태스크를 앞으로 가져오기 **전에** `hideOverlayWindows()`로 각도기·메뉴바 창을 `WindowManager`에서 제거한다(서비스는 유지, `isSuspended = true`).
+- ⚙️를 누르면 `OverlayService`가 설정 화면 액티비티를 앞으로 가져오기만 하고, 창 제거는 **액티비티가 실제로 resume한 뒤** `OverlayService.suspendIfRunning(this)`가 한다(서비스는 유지, `isSuspended = true`). 액티비티 시작이 조용히 차단되면 1.2초 뒤 오버레이를 그대로 되살리고 `설정을 열 수 없음`을 표시한다(v3.5 M-5).
 - `MainActivity`도 설정 화면으로 들어갈 때 `OverlayService.suspendIfRunning(this)`를 호출해 이중으로 보장한다.
 - 설정 화면(`app/settings.tsx`)이 마운트될 때 `pauseOverlay()`를 호출한다(이미 숨겨져 있으면 no-op).
-- `오버레이로 돌아가기` / Android 뒤로가기 → `startOverlay()`(`ACTION_START`)로 같은 뷰 인스턴스를 다시 붙이고 바뀐 색·글자 크기를 적용한 뒤 `moveTaskToBack(true)`. 측정값·잠금·창 위치는 그대로 유지된다.
+- `오버레이로 돌아가기` / Android 뒤로가기 → `moveTaskToBack(true)`로 앱을 뒤로 보내고, **액티비티가 onStop된 뒤** `ACTION_SHOW_AFTER_LEAVE` → `ACTION_SHOW_DEFERRED`로 같은 뷰 인스턴스를 다시 붙인다. 바뀐 색·글자 크기가 적용되고, 설정 화면 위로 각도기가 한 프레임도 보이지 않는다. 측정값·잠금·창 위치는 그대로 유지된다(v3.5 M-6).
 - `isRunning`은 `isRunning && !isSuspended`로 보고되고, 대체 화면의 포그라운드 동기화는 `suspended`일 때 오버레이를 깨우지 않는다.
 
 ### `✕` = 앱 완전 종료
