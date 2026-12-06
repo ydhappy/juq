@@ -8,6 +8,7 @@ import {
   DEFAULT_OVERLAY_SETTINGS,
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
+  ensureNotificationPermission,
   exitApp,
   getOverlaySettings,
   moveTaskToBack,
@@ -134,6 +135,9 @@ export default function SettingsScreen() {
   // (서비스와 측정 각도는 그대로 두고 창만 숨기므로, 돌아가면 각도가 살아 있다.)
   useEffect(() => {
     void pauseSystemOverlay();
+    // v3.5 (M-8): Android 13+ 알림 권한을 여기서 1회 요청한다. 액티비티가 화면 맨 앞에 있을 때라야
+    // 시스템 대화상자가 안정적으로 뜨고, 거부해도 오버레이 자체는 그대로 동작한다.
+    void ensureNotificationPermission();
   }, []);
 
   const apply = useCallback(async (next: OverlaySettings) => {

@@ -12,7 +12,6 @@ import { ScreenContainer } from "@/components/screen-container";
 import {
   IDLE_OVERLAY_STATE,
   clearSystemOverlayAngles,
-  ensureNotificationPermission,
   getOverlayState,
   isNativeOverlaySupported,
   requestOverlayPermission,
@@ -115,13 +114,6 @@ export default function HomeScreen() {
 
   useEffect(() => {
     if (!isNativeOverlaySupported) return;
-    // v3.5 (M-8): ask once for the Android 13+ notification permission, which the persistent
-    // overlay notification (and its 오버레이 끄기 action) needs. A refusal changes nothing else.
-    void ensureNotificationPermission();
-  }, []);
-
-  useEffect(() => {
-    if (!isNativeOverlaySupported) return;
     void refreshSystemOverlay();
     const subscription = subscribeOverlayState((partial) => {
       setSystemOverlay((current) => ({ ...current, ...partial, supported: true }));
@@ -191,9 +183,6 @@ export default function HomeScreen() {
         const started = await startSystemOverlay();
         if (!started) {
           Alert.alert("오버레이를 켤 수 없습니다", "Android 설정에서 360도의 ‘다른 앱 위에 표시’ 권한을 허용한 뒤 다시 시도해 주세요.");
-        } else {
-          // The notification is optional, but asking here keeps the "오버레이 끄기" action available.
-          void ensureNotificationPermission();
         }
         await new Promise<void>((resolve) => {
           setTimeout(() => resolve(), 350);
