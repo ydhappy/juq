@@ -105,6 +105,9 @@ class OverlayService : Service(), OverlayView.Listener {
         /** The first-run card appears this long after the dial, when the app task is already behind. */
         const val TIP_SHOW_DELAY_MS = 700L
 
+        /** How often the service checks that its windows are still on screen (v3.5.2). */
+        const val WATCHDOG_INTERVAL_MS = 3_000L
+
         /**
          * Last failure seen while starting the overlay (v3.5.1). It is written into the persistent
          * notification and reported to JS, so a device that could not show the dial says why instead
@@ -247,6 +250,35 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private var tipAutoClose: Runnable? = null
 
+    /**
+     * v3.5.2: the dial is a system window, and the system can take it away without telling the
+     * service (another overlay app taking the layer, a policy change, a display switch). Until now
+     * the service kept believing it was "표시 중" while nothing was on screen. This check puts the
+     * windows back when they are gone, and does nothing while they are fine.
+     */
+    private val windowWatchdog = object : Runnable {
+        override fun run() {
+            try {
+                if (isRunning && !isSuspended) {
+                    val dialGone = protractorView?.isAttachedToWindow != true
+                    val barGone = chipsView?.isAttachedToWindow != true
+                    if (dialGone) {
+                        protractorAttached = false
+                        showOverlay()
+                    } else if (barGone) {
+                        chipsAttached = false
+                        showOverlay()
+                    }
+                }
+            } catch (error: Throwable) {
+                recordError("창 상태 점검", error)
+            }
+            if (isRunning) {
+                Handler(Looper.getMainLooper()).postDelayed(this, WATCHDOG_INTERVAL_MS)
+            }
+        }
+    }
+
     private var accentColor: Int = OverlayPrefs.DEFAULT_ACCENT_COLOR
     private var textScale: Float = OverlayPrefs.DEFAULT_TEXT_SCALE
 
@@ -349,6 +381,9 @@ class OverlayService : Service(), OverlayView.Listener {
         isRunning = true
         showOverlay()
         notifyState()
+        // v3.5.2: from now on the windows are checked, so one that the system removes comes back.
+        Handler(Looper.getMainLooper()).removeCallbacks(windowWatchdog)
+        Handler(Looper.getMainLooper()).postDelayed(windowWatchdog, WATCHDOG_INTERVAL_MS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -419,6 +454,7 @@ class OverlayService : Service(), OverlayView.Listener {
         isRunning = false
         isSuspended = false
         deferredShow = false
+        Handler(Looper.getMainLooper()).removeCallbacks(windowWatchdog)
         protractorAttached = false
         chipsAttached = false
         hideTip()
@@ -541,7 +577,10 @@ class OverlayService : Service(), OverlayView.Listener {
                 windowManager.addView(protractor, protractorWindowParams)
                 protractorAttached = true
             } catch (_: Exception) {
-                protractorAttached = false
+                // v3.5.2: "View has already been added" is not a failure - the dial is on screen.
+                // Testing the view instead of the flag keeps a re-attach race from tearing the
+                // whole overlay down through failOverlay().
+                protractorAttached = protractor.isAttachedToWindow
             }
         }
         if (chipsView == null) createChips()
@@ -552,7 +591,7 @@ class OverlayService : Service(), OverlayView.Listener {
                 windowManager.addView(chips, chipsWindowParams)
                 chipsAttached = true
             } catch (_: Exception) {
-                chipsAttached = false
+                chipsAttached = chips.isAttachedToWindow
             }
         }
         if (!protractorAttached) {
