@@ -107,7 +107,9 @@ class RobolectricSmokeTest {
         assertEquals("북", OverlayView.compassPoint(359f))
 
         assertEquals("1) 120° 남동", OverlayView.formatLabel(0, 120f))
-        assertEquals("3) 0° 북", OverlayView.formatLabel(2, 359.6f))
+        // formatLabel 은 이미 스냅된 각도를 받는다는 전제다(다이얼은 항상 snapAngle 을 거친 값을 보여 준다).
+        assertEquals("3) 355° 북서", OverlayView.formatLabel(2, OverlayView.snapAngle(356f)))
+        assertEquals("3) 0° 북", OverlayView.formatLabel(2, OverlayView.snapAngle(359.6f)))
         assertEquals(3, OverlayView.MAX_READINGS)
     }
 
@@ -167,19 +169,26 @@ class RobolectricSmokeTest {
     }
 
     /**
-     * 오버레이의 주 화면(각도기 뷰)이 만들어지고, 핀 1·2·3 의 켜기/끄기·각도 규칙이 지켜지는지.
-     * 이 규칙은 사용자가 매일 쓰는 동작이라 조용히 틀어지면 바로 불편이 된다.
+     * 오버레이의 주 화면(각도기 뷰)이 만들어지고, 핀 1·2·3 의 켜기/끄기·각도 규칙과
+     * 마지막 상태 복원이 지켜지는지. 이 규칙은 사용자가 매일 쓰는 동작이라 조용히 틀어지면 바로 불편이 된다.
      */
     @Test
     fun overlayView_constructsAndKeepsPinRules() {
-        val context = themedContext(RuntimeEnvironment.getApplication())
+        val app = RuntimeEnvironment.getApplication()
+        // 테스트끼리 저장된 핀이 새지 않게 지운다(이 테스트는 첫 실행 상태를 검사한다).
+        app.getSharedPreferences(OverlayPrefs.PREFS_NAME, Context.MODE_PRIVATE)
+            .edit().clear().commit()
+        val context = themedContext(app)
+
         val view = OverlayView(context)
         assertNotNull("OverlayView 가 만들어지지 않았다", view)
         assertEquals(View.VISIBLE, view.visibility)
 
-        // 기본 상태: 핀 없음 · 선택 없음 · 색/글자 크기는 설정 기본값.
-        assertEquals(-1, view.activeSlot)
-        assertTrue("새 다이얼에 핀이 켜져 있다", view.slotValues().all { it == null })
+        // 첫 실행 기본값(v3.4 문서화된 동작): 1번 핀이 0°로 켜져 있고 2·3번은 꺼져 있다.
+        assertEquals(0, view.activeSlot)
+        assertEquals(0f, view.slotValues()[0] ?: -1f, 0.0001f)
+        assertFalse("2번 핀이 처음부터 켜져 있다", view.isSlotOn(1))
+        assertFalse("3번 핀이 처음부터 켜져 있다", view.isSlotOn(2))
         assertEquals(OverlayPrefs.DEFAULT_ACCENT_COLOR, view.accentColor)
         assertEquals(OverlayPrefs.DEFAULT_TEXT_SCALE, view.textScale, 0.0001f)
 
@@ -191,18 +200,24 @@ class RobolectricSmokeTest {
         view.surfacePadding = -10
         assertEquals(0, view.surfacePadding)
 
-        // 첫 측정: 활성 슬롯이 없으면 1번 핀이 켜지고 5° 로 스냅된다.
+        // 각도는 5° 로 스냅되어 활성 슬롯에 들어간다.
         view.setActiveAngle(122f)
         assertEquals(0, view.activeSlot)
         assertEquals(120f, view.slotValues()[0] ?: -1f, 0.0001f)
         assertEquals(1, view.activeReadings().size)
 
         // 숨긴 핀은 각도를 기억해 두었다가 다시 누르면 그 각도로 돌아온다.
-        assertTrue("2번 핀을 숨기지 못했다", view.hideSlot(1))
-        assertFalse("2번 핀을 켰는데 켜졌다고 하지 않았다", view.isSlotOn(1))
-        view.tapSlot(1)
-        assertTrue("다시 누른 2번 핀이 켜지지 않았다", view.isSlotOn(1))
-        assertEquals(1, view.activeSlot)
+        assertTrue("1번 핀을 숨기지 못했다", view.hideSlot(0))
+        assertEquals("핀을 모두 숨겼는데 활성 슬롯이 남아 있다", -1, view.activeSlot)
+        view.tapSlot(0)
+        assertTrue("다시 누른 1번 핀이 켜지지 않았다", view.isSlotOn(0))
+        assertEquals(120f, view.slotValues()[0] ?: -1f, 0.0001f)
+
+        // 저장한 핀 상태는 다음 실행(새 뷰)에서 그대로 복원된다(v3.4 저장 기능).
+        view.persistPins(commit = true)
+        val restored = OverlayView(context)
+        assertEquals(120f, restored.slotValues()[0] ?: -1f, 0.0001f)
+        assertEquals(0, restored.activeSlot)
 
         // 지우기: 핀도 기억한 각도도 전부 초기화.
         view.clearReadings()
