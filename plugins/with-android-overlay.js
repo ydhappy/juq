@@ -23,6 +23,7 @@ const PERMISSIONS = [
   "android.permission.FOREGROUND_SERVICE",
   "android.permission.FOREGROUND_SERVICE_SPECIAL_USE",
   "android.permission.POST_NOTIFICATIONS",
+  "android.permission.PACKAGE_USAGE_STATS",
 ];
 
 const KOTLIN_DIR = path.join(__dirname, "android-overlay", "kotlin");
@@ -90,8 +91,53 @@ const MAIN_ACTIVITY_SNIPPET = `
       requestOverlayPermissionOnce()
       return
     }
+    if (!hasUsageStatsPermission() && !usageStatsRequested) {
+      requestUsageStatsPermissionOnce()
+      return
+    }
     startProtractorOverlay()
     moveTaskToBack(true)
+  }
+
+  private fun hasUsageStatsPermission(): Boolean {
+    return try {
+      val appOps = getSystemService(android.content.Context.APP_OPS_SERVICE) as? android.app.AppOpsManager ?: return false
+      val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+        appOps.unsafeCheckOpNoThrow(
+          android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+          android.os.Process.myUid(),
+          packageName,
+        )
+      } else {
+        @Suppress("DEPRECATION")
+        appOps.checkOpNoThrow(
+          android.app.AppOpsManager.OPSTR_GET_USAGE_STATS,
+          android.os.Process.myUid(),
+          packageName,
+        )
+      }
+      mode == android.app.AppOpsManager.MODE_ALLOWED
+    } catch (_: Exception) {
+      false
+    }
+  }
+
+  private fun requestUsageStatsPermissionOnce() {
+    if (usageStatsRequested) return
+    usageStatsRequested = true
+    try {
+      startActivity(
+        Intent(
+          Settings.ACTION_USAGE_ACCESS_SETTINGS,
+          Uri.parse("package:" + packageName),
+        ),
+      )
+    } catch (_: Exception) {
+      try {
+        startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
+      } catch (_: Exception) {
+      }
+    }
   }
 
   private fun requestOverlayPermissionOnce() {
@@ -122,6 +168,7 @@ const MAIN_ACTIVITY_SNIPPET = `
   }
 
   private var overlayPermissionRequested: Boolean = false
+  private var usageStatsRequested: Boolean = false
 `;
 
 // Release signing identity. The GitHub Actions workflow creates its own throwaway keystore
@@ -151,7 +198,13 @@ function addPermission(manifest, name) {
     (permission) => permission.$ && permission.$["android:name"] === name,
   );
   if (!exists) {
-    manifest["uses-permission"].push({ $: { "android:name": name } });
+    const attrs = { "android:name": name };
+    if (name === "android.permission.PACKAGE_USAGE_STATS") {
+      manifest.$ = manifest.$ || {};
+      manifest.$["xmlns:tools"] = manifest.$["xmlns:tools"] || "http://schemas.android.com/tools";
+      attrs["tools:ignore"] = "ProtectedPermissions";
+    }
+    manifest["uses-permission"].push({ $: attrs });
   }
 }
 
