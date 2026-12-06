@@ -158,7 +158,7 @@ export default function SettingsScreen() {
     const pad = (n: number) => String(n).padStart(2, "0");
     const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
     const filename = `feedback/msg-${stamp}.txt`;
-    const body = `${trimmed}\n\n---\n작성 시각: ${now.toISOString()}\n버전: 3.6.3\n`;
+    const body = `${trimmed}\n\n---\n작성 시각: ${now.toISOString()}\n버전: 3.6.4\n`;
     const url = `https://github.com/ydhappy/juq/new/main?filename=${encodeURIComponent(filename)}&value=${encodeURIComponent(body)}`;
     try {
       await Linking.openURL(url);
@@ -347,7 +347,7 @@ export default function SettingsScreen() {
                 <Text style={styles.modalCancelText}>취소</Text>
               </Pressable>
               <Pressable onPress={() => void submitFeedback()} style={({ pressed }) => [styles.modalSubmitBtn, pressed && styles.pressed]}>
-                <Text style={styles.modalSubmitText}>GitHub .txt 저장</Text>
+                <Text style={styles.modalSubmitText}>저장</Text>
               </Pressable>
             </View>
           </View>

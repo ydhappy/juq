@@ -69,7 +69,7 @@ export default function RootLayout() {
     if (!settingsRequested || !navigationState?.key) return;
     setSettingsRequested(false);
     if (pathnameRef.current !== "/settings") {
-      router.push("/settings");
+      router.replace("/settings");
     }
   }, [settingsRequested, navigationState?.key]);
 

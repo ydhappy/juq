@@ -415,6 +415,14 @@ export default function HomeScreen() {
         ? "#22D3EE"
         : "#7A8A99";
 
+  if (isNativeOverlaySupported && systemOverlay.hasPermission) {
+    return (
+      <View style={{ flex: 1, backgroundColor: INK }}>
+        <StatusBar style="light" />
+      </View>
+    );
+  }
+
   return (
     <ScreenContainer edges={["top", "bottom", "left", "right"]} containerClassName="bg-background" safeAreaClassName="bg-background">
       <StatusBar style="light" />

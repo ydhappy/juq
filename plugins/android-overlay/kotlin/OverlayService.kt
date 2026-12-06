@@ -680,20 +680,27 @@ class OverlayService : Service(), OverlayView.Listener {
             chipMessage("앱을 열 수 없음")
             return
         }
-        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        launch.addFlags(
+            Intent.FLAG_ACTIVITY_NEW_TASK or
+                Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                Intent.FLAG_ACTIVITY_NO_ANIMATION,
+        )
         OverlayModule.requestSettingsScreen()
         // Take the windows off the screen before the settings screen comes forward, and start the
-        // activity afterwards so the click that got us here is fully dispatched first.
-        Handler(Looper.getMainLooper()).post {
+        // activity after a short frame so SurfaceFlinger clears the overlay first.
+        val main = Handler(Looper.getMainLooper())
+        main.post {
             hideOverlayWindows()
-            try {
-                startActivity(launch)
-            } catch (_: Exception) {
-                // Without the activity the settings screen never opens: undo the request and come back.
-                OverlayModule.clearSettingsRequest()
-                showOverlay()
-                chipMessage("설정을 열 수 없음")
-            }
+            main.postDelayed({
+                try {
+                    startActivity(launch)
+                } catch (_: Exception) {
+                    // Without the activity the settings screen never opens: undo the request and come back.
+                    OverlayModule.clearSettingsRequest()
+                    showOverlay()
+                    chipMessage("설정을 열 수 없음")
+                }
+            }, 50L)
         }
     }
 

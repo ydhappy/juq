@@ -56,11 +56,13 @@ const MAIN_ACTIVITY_SNIPPET = `
   override fun onNewIntent(intent: Intent) {
     super.onNewIntent(intent)
     setIntent(intent)
+    overridePendingTransition(0, 0)
     resolveOverlayLaunch(forceOverlay = false)
   }
 
   override fun onResume() {
     super.onResume()
+    overridePendingTransition(0, 0)
     window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.parseColor("#0D1B2A")))
     resolveOverlayLaunch(forceOverlay = false)
   }
@@ -85,6 +87,7 @@ const MAIN_ACTIVITY_SNIPPET = `
     }
     startProtractorOverlay()
     moveTaskToBack(true)
+    overridePendingTransition(0, 0)
   }
 
   private fun requestOverlayPermissionOnce() {
