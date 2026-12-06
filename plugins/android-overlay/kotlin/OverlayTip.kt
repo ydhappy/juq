@@ -406,6 +406,10 @@ class OverlayTipView(
 
         override fun onDraw(canvas: Canvas) {
             try {
+                // v3.5.3: super.onDraw 는 **override 안에서만** 부른다. 다른 메서드에서 부르면
+                // Lint WrongCall("should probably call draw rather than onDraw")가 되고, 2단계
+                // Lint 게이트가 빨간불이 된다(동작은 같다).
+                super.onDraw(canvas)
                 drawTips(canvas)
             } catch (error: Throwable) {
                 android.util.Log.e("JuqOverlay", "사용 팁 그림 실패", error)
@@ -413,7 +417,6 @@ class OverlayTipView(
         }
 
         private fun drawTips(canvas: Canvas) {
-            super.onDraw(canvas)
             val rowHeight = height.toFloat() / tips.size
             val iconCenterX = dp(25f)
             val textLeft = dp(58f)

@@ -562,7 +562,7 @@ class OverlayService : Service(), OverlayView.Listener {
         lastFailure?.let { failure ->
             Log.e(
                 "JuqOverlay",
-                "모든 창 부착 단계 실패 — ${failure.javaClass.name}: ${failure.message ?: "원인 미상"}",
+                "ATTACH_ALL_FAILED ${failure.javaClass.name}: ${failure.message ?: "원인 미상"}",
                 failure,
             )
         }
@@ -590,26 +590,29 @@ class OverlayService : Service(), OverlayView.Listener {
         params: WindowManager.LayoutParams,
         attempt: Int,
     ): Throwable? {
+        // ASCII marker first (v3.5.3): R8 에서 문자열 연결이 합쳐져도 logcat·CI 게이트가 같은
+        // 문자열로 찾을 수 있게 한다("원판 창 부착 성공" 같은 조합 문자열은 dex 에 그대로 남지 않는다).
         Log.i(
             "JuqOverlay",
-            "$label 창 부착 시도 ${attempt + 1}/${ATTACH_MODES.size}: " +
-                "${params.width}x${params.height} @ ${params.x},${params.y} " +
+            "ATTACH_TRY ${attempt + 1}/${ATTACH_MODES.size} label=$label " +
+                "size=${params.width}x${params.height} at=${params.x},${params.y} " +
                 "type=${params.type} flags=0x${Integer.toHexString(params.flags)} " +
                 "mode=${modeName(attachMode)}",
         )
         return try {
             windowManager.addView(view, params)
-            Log.i("JuqOverlay", "$label 창 부착 성공 (mode=${modeName(attachMode)})")
+            Log.i("JuqOverlay", "ATTACH_OK label=$label mode=${modeName(attachMode)} size=${params.width}")
             null
         } catch (error: Exception) {
             if (view.parent != null || view.isAttachedToWindow) {
-                Log.w("JuqOverlay", "$label 창은 이미 붙어 있다 — 부착 예외는 무시", error)
+                Log.w("JuqOverlay", "ATTACH_ALREADY label=$label (이미 붙어 있음 — 예외 무시)", error)
                 null
             } else {
                 recordError("$label 창 부착", error)
                 Log.e(
                     "JuqOverlay",
-                    "$label 창 부착 실패 (mode=${modeName(attachMode)}): ${error.javaClass.name}: ${error.message}",
+                    "ATTACH_FAIL label=$label mode=${modeName(attachMode)} " +
+                        "${error.javaClass.name}: ${error.message}",
                     error,
                 )
                 error

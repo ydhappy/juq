@@ -460,6 +460,7 @@ class OverlayView(context: Context) : View(context) {
         // v3.5.1: drawing must never crash the overlay. A frame that fails is skipped and the cache
         // is turned off, so the next frame draws the layers directly.
         try {
+            super.onDraw(canvas)
             drawDial(canvas)
         } catch (error: Throwable) {
             cacheDisabled = true
@@ -469,7 +470,6 @@ class OverlayView(context: Context) : View(context) {
     }
 
     private fun drawDial(canvas: Canvas) {
-        super.onDraw(canvas)
         val w = width
         val h = height
         if (w <= 0 || h <= 0) return
