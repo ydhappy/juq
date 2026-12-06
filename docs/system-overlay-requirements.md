@@ -8,15 +8,15 @@ Expo Go 및 관리형 JavaScript 앱만으로는 이 Android 시스템 창·백�
 
 권한 설정 화면 이동에는 `expo-intent-launcher`의 `startActivityAsync`와 Android `MANAGE_OVERLAY_PERMISSION` 액션을 사용할 수 있다. 이는 사용자가 특별 권한을 검토·승인하는 시스템 설정 화면을 여는 용도이며, 앱이 권한을 자동 승인하는 기능은 아니다. 네이티브 모듈의 `requestPermission()`과 `MainActivity`의 자동 이동이 같은 설정 화면을 열고, `expo-intent-launcher`는 모듈이 없는 빌드의 대체 경로로 남아 있다.
 
-## 구현 구조 (v3)
+## 구현 구조 (v3.6.7)
 
 | 파일 | 역할 |
 | --- | --- |
-| `plugins/with-android-overlay.js` | Expo Config Plugin. `expo prebuild` 시 권한·서비스 선언, Kotlin 소스 복사, `MainApplication` 패키지 등록, `MainActivity` 실행 동작 주입, `android:launchMode="singleTask"` 지정. |
-| `OverlayPrefs.kt` | 오버레이 설정(통일 색상·글자 크기) SharedPreferences(`juq_overlay_settings`). |
-| `OverlayView.kt` | 투명 360° 각도기 렌더링(1°/10°/30° 눈금, 0° 강조, 항상 켜진 120° 3섹터), 슬롯 3개의 각도선(통일 색상 + 번호 캡), `1) 45.2° NE` 배지, 가운데 허브 드래그, 고정 raw 중점 기준 핀치 확대·축소. |
-| `OverlayService.kt` | 포그라운드 서비스. `TYPE_APPLICATION_OVERLAY` 각도기 창과 플로팅 메뉴바 창(`⋮⋮` `1` `2` `3` `지우기` `잠금` `⚙️` `✕`)을 관리하고, 잠금 시 `FLAG_NOT_TOUCHABLE`을 적용한다. 메뉴바는 어디를 잡아도 드래그되고, 설정 화면 동안 `ACTION_SUSPEND`로 창만 내린다. |
-| `OverlayModule.kt` / `OverlayPackage.kt` | RN 브리지: `hasPermission`, `requestPermission`, `startOverlay`, `pauseOverlay`, `stopOverlay`, `exitApp`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode` (+ `OverlayStateChanged`·`OverlayLaunchMode` 이벤트). |
+| `plugins/with-android-overlay.js` | Expo Config Plugin. `expo prebuild` 시 권한·서비스 선언, Kotlin 소스 복사, `MainApplication` 패키지 등록, `MainActivity` 실행 동작 및 페이드 전환 주입, `android:launchMode="singleTask"` 지정. |
+| `OverlayPrefs.kt` | 오버레이 설정(색상·글자 크기) 및 마지막 핀 상태·원판/메뉴바 위치 SharedPreferences(`juq_overlay_settings`). |
+| `OverlayView.kt` | 투명 360° 각도기 렌더링(1°/10°/30° 눈금, `0` 표기, 1핀 기준 120° 3섹터), 슬롯 3개(`1`·`2`·`3` 고정 색상 + 번호 캡), `1) 120° 남동` 배지, 가운데 허브 드래그, 원판 중심 고정 핀치 확대·축소. |
+| `OverlayService.kt` | 포그라운드 서비스. `TYPE_APPLICATION_OVERLAY` 각도기 창과 컴팩트 메뉴바(`1` `2` `3` `지우기` `잠금` `숨김` `⚙️` `✕`)를 관리하고, 잠금 시 `FLAG_NOT_TOUCHABLE`을 적용하며 상단 알림바 `숨김/다시 표시` 토글과 페이드 인을 제공한다. |
+| `OverlayModule.kt` / `OverlayPackage.kt` | RN 브리지: `hasPermission`, `requestPermission`, `startOverlay`, `pauseOverlay`, `stopOverlay`, `showTips`, `exitApp`, `isRunning`, `setLocked`, `clearAngles`, `getSettings`, `setSettings`, `moveTaskToBack`, `consumeLaunchMode` (+ `OverlayStateChanged`·`OverlayLaunchMode` 이벤트). |
 | `lib/native-overlay.ts` | JS 래퍼. 웹·iOS·Expo Go에서는 안전하게 비활성 상태를 반환한다. |
 
 ### 매니페스트에 추가되는 항목
