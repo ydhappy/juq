@@ -1,0 +1,64 @@
+# 360도(juq) 3단계 스모크 — 앱이 "실행되고, 오버레이를 띄우고, 조작해도 죽지 않는지"만 본다.
+#
+# 실행 (로컬):
+#   maestro test .maestro/maestro-smoke.yaml -e APP_ID=com.app.juq
+# 실행 (CI): emulator-smoke.yml 이 아래 명령으로 돌린다.
+#   maestro test .maestro/maestro-smoke.yaml -e APP_ID="$PKG" \
+#     --test-output-dir ci-artifacts/maestro --format JUNIT --output ci-artifacts/maestro/junit.xml
+#
+# 이 앱의 특이점 (실패를 오해하지 않도록):
+#   - 360도는 자기 화면을 남기지 않는다. 오버레이가 뜨면 스스로 moveTaskToBack 으로 물러나므로
+#     시작 몇 초 뒤의 앞 화면은 런처(또는 홈)다. 그래서 "우리 앱 화면의 글자"를 기대하지 않는다.
+#   - 첫 실행(clearState)에는 사용 팁 카드가 오버레이 위에 뜬다(약 0.7초 뒤).
+#   - 크래시 판정은 Maestro 가 아니라 workflow 의 adb logcat 게이트가 한다:
+#     FATAL EXCEPTION(앱 귀속) · Fatal signal · ANR 0건. Maestro 는 "화면이 살아 있는가"만 증명한다.
+#
+# 확장 규칙
+#   1) 오버레이가 실제로 붙었는지까지 이 스모크에서 확인하고 싶으면 아래 주석 2줄을 켠다.
+#      오버레이 바의 칩 글자("지우기"·"잠금")는 UIAutomator 계층에 잡힐 때만 보인다.
+#      (잡히지 않으면 Maestro 실패로 오판되므로 기본은 꺼 둔다 — 로그 게이트가 크래시를 본다.)
+#   2) 화면마다 flow 를 쪼개지 말고, 이 파일 하나를 릴리스 전 스모크로 키운다(3~6 스텝).
+appId: ${APP_ID}
+name: "smoke — 360도 실행 · 오버레이 기동 · 크래시 없음"
+tags:
+  - smoke
+---
+# 새 상태에서 앱 시작 (이전 실행의 설정·저장된 핀이 남아 있으면 첫 실행 경로를 놓친다)
+- launchApp:
+    clearState: true
+    stopApp: true
+
+# 스플래시·진입 애니메이션이 끝날 때까지. 오래 걸리는 앱이면 timeout 만 늘린다.
+- waitForAnimationToEnd:
+    timeout: 15000
+
+- takeScreenshot:
+    path: 01-launch
+
+# "무언가 그려졌다"의 최소 증거: 글자를 가진 요소가 하나라도 보이는가.
+# 흰 화면·크래시 루프·멈춘 스플래시는 여기서 20초 안에 실패한다.
+- extendedWaitUntil:
+    visible: ".*"
+    timeout: 20000
+
+# 오버레이가 뜨고 앱이 물러난 뒤의 화면.
+- takeScreenshot:
+    path: 02-overlay
+
+# - assertVisible: "지우기"
+# - takeScreenshot:
+#     path: 02b-overlay-bar
+
+# 스크롤 한 번 — 지도·설정 화면에서 흔한 크래시(어댑터·바인딩)를 건드린다.
+- swipe:
+    direction: UP
+    duration: 500
+
+- takeScreenshot:
+    path: 03-after-scroll
+
+# 뒤로 가기까지 한 번 (onBackPressed / 예측형 뒤로가기 크래시 확인).
+- back
+
+- takeScreenshot:
+    path: 04-after-back
