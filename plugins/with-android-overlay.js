@@ -455,6 +455,11 @@ function withOverlayReleaseSigning(config) {
           '            storePassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
           '            keyAlias System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
           '            keyPassword System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          // v3.5.1: v1 + v2 + v3 together, the same schemes the earlier releases were signed with,
+          // so Android 13+ can verify with v3 and a verifier without v3 support still has v2/v1.
+          "            enableV1Signing true",
+          "            enableV2Signing true",
+          "            enableV3Signing true",
           "        }",
           "        debug {",
         ].join("\n");
@@ -478,6 +483,10 @@ function withOverlayReleaseSigning(config) {
           '                storePassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
           '                keyAlias = System.getenv("JUQ_KEY_ALIAS") ?: "juq"',
           '                keyPassword = System.getenv("JUQ_KEYSTORE_PASSWORD") ?: "juq360release"',
+          // v3.5.1: sign with v1 + v2 + v3 together.
+          "                enableV1Signing = true",
+          "                enableV2Signing = true",
+          "                enableV3Signing = true",
           "            }",
           "            getByName(\"debug\") {",
         ].join("\n");
