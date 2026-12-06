@@ -66,7 +66,7 @@ https://github.com/ydhappy/juq/releases/latest/download/angle360.apk
 
 CI가 만드는 자산 이름도 `angle360.apk`이고, 위 고정 링크(`releases/latest/download/angle360.apk`)가 항상 최신 빌드를 가리킵니다.
 
-검증된 릴리스(2026-12-04, run `47354806216`, 릴리스 `apk-21`, 커밋 `d3c0484`): 두 자산 모두 **23,768,878 bytes(22.7MB)**, sha256 `b1ffbb7fb8bde39f0ecfc72f902af10e6737c167feaed1cf8841b42fde060ed8`, `com.app.juq` versionCode 1 / versionName 1.0.0, **minSdk 33 / targetSdk 36**, `apksigner` V2 서명 `CN=Juq 360`. APK 안에서 `lib/arm64-v8a`만 있고 `.so` 22개가 모두 deflate 압축, dex가 10.79MB(R8 적용, `:app:minifyReleaseWithR8` 로그 확인), `com.app.juq.overlay.OverlayModule`·`OverlayService`·`MainActivity` 등 keep 규칙 대상 클래스가 남아 있고, JS 번들에 `360도 설정`·`앱 종료`·`pauseOverlay`·`exitApp`이 포함된 것을 확인했습니다.
+릴리스 검증 방법(빌드가 끝날 때마다 같은 순서로 확인): `gh release view <태그> --json assets`로 자산 크기·sha256을 읽고, 내려받은 APK에서 `apksigner verify --print-certs`로 서명 주체(`CN=yudami, OU=Juq, O=yudami, L=Seoul, ST=Seoul, C=KR`)를 확인하고, `aapt dump badging`으로 `versionCode`·`versionName`(v3.5는 3.5.0)을 확인한다. APK 안에는 `lib/arm64-v8a`만 있고 `.so` 22개가 deflate 압축, dex 2개(classes.dex·classes2.dex)와 `assets/index.android.bundle`이 들어 있다.
 
 이전 릴리스(2026-12-04, run `47349205552`, 릴리스 `apk-20`, v3): 50,660,857 bytes(49MB), minSdk 24 / targetSdk 36 — v3.1에서 **용량 53% 감소**.
 

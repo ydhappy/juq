@@ -15,11 +15,13 @@ import android.graphics.Typeface
 import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.InsetDrawable
+import android.hardware.display.DisplayManager
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.view.Display
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -793,7 +795,11 @@ class OverlayService : Service(), OverlayView.Listener {
      */
     private fun refreshMetrics() {
         try {
-            val metrics = windowManager.currentWindowMetrics
+            // A service's own context is not tied to a display window, so the insets have to come
+            // from a context created for the default display (v3.5, M-9).
+            val display = getSystemService(DisplayManager::class.java)?.getDisplay(Display.DEFAULT_DISPLAY)
+            val metricsContext = if (display != null) createDisplayContext(display) else this
+            val metrics = metricsContext.getSystemService(WindowManager::class.java).currentWindowMetrics
             val bounds = metrics.bounds
             screenWidth = bounds.width()
             screenHeight = bounds.height()
