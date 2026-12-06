@@ -144,7 +144,7 @@ jobs:
           echo "Build output: $APK"
           cp "$APK" "$APK_NAME"
           "$BUILD_TOOLS/apksigner" verify --verbose --print-certs "$APK_NAME" | tee apk-verify.txt
-          if ! grep -q "CN=Juq 360" apk-verify.txt; then
+          if ! grep -q "CN=yudami" apk-verify.txt; then
             echo "::warning::APK was not signed with the CI release key; re-signing now."
             "$BUILD_TOOLS/zipalign" -f -p 4 "$APK" aligned.apk
             "$BUILD_TOOLS/apksigner" sign \
