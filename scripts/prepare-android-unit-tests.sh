@@ -60,6 +60,13 @@ android {
             returnDefaultValues = true
         }
     }
+
+    lint {
+        // 이 저장소에는 자동테스트 도입 시점부터 있던 Lint Error 2건(의도된 onDraw 직접 호출)이 있다.
+        // Gradle 이 그것으로 먼저 멈추면 "새로 생긴 오류"를 구분할 수 없으므로 여기서는 멈추지 않고,
+        // 판정은 scripts/run-android-lint.sh 가 android-test/lint-known-issues.txt 와 비교해 한다.
+        abortOnError = false
+    }
 }
 
 dependencies {

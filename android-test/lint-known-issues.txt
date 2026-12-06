@@ -1,0 +1,12 @@
+# 2단계 Lint 게이트의 허용 목록 — "이 저장소에 이미 있던" Error/Fatal 만 적는다.
+#
+# 왜 필요한가: 360도의 오버레이 코드는 다이얼·팁 그림을 Bitmap 캐시에 그리려고 onDraw() 를 직접
+# 호출한다. Lint 의 WrongCall 은 그것을 의심스럽다고 Error 로 본다(의도된 코드, 기기에서 정상 동작).
+# 자동테스트를 붙이는 시점의 기존 오류 2건을 여기에 고정해 두고, **새로 생긴 오류**만 게이트가 막는다.
+#
+# 형식: <Lint id> <파일 경로 조각> # 이유
+#   - 경로는 android/ 기준 상대 경로의 일부면 된다(줄 번호가 바뀌어도 유지된다).
+#   - 이 목록에 없는 Error/Fatal 이 하나라도 나오면 2단계가 실패한다.
+#   - 여기에 추가할 때는 반드시 이유를 적는다(아무거나 넣으면 게이트가 무의미해진다).
+WrongCall src/main/java/com/app/juq/overlay/OverlayTip.kt   # 사용 팁 그림을 Bitmap 캐시에 그리려고 onDraw() 직접 호출(의도)
+WrongCall src/main/java/com/app/juq/overlay/OverlayView.kt  # 다이얼 눈금·라벨 캐시를 만들 때 onDraw() 직접 호출(의도)
