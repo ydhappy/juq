@@ -1,16 +1,12 @@
 package __PACKAGE__.overlay
 
-import android.app.AppOpsManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.app.usage.UsageEvents
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.Color
@@ -21,7 +17,6 @@ import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
-import android.os.Process
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
@@ -139,6 +134,7 @@ class OverlayService : Service(), OverlayView.Listener {
     private var chipsAttached: Boolean = false
     private var tipAttached: Boolean = false
     private var tipOffered: Boolean = false
+    private var launchOverlayAfterTip: Boolean = false
     private var lockChip: TextView? = null
     private var clearChip: TextView? = null
     private val slotChips = arrayOfNulls<TextView>(OverlayView.MAX_READINGS)
@@ -146,20 +142,6 @@ class OverlayService : Service(), OverlayView.Listener {
     private var sizePx: Int = 0
     private var screenWidth: Int = 0
     private var screenHeight: Int = 0
-
-    private val launcherWatchHandler = Handler(Looper.getMainLooper())
-    private var launcherWatchActive: Boolean = false
-    private var cachedLauncherPackage: String? = null
-    private val launcherWatchRunnable = object : Runnable {
-        override fun run() {
-            if (!launcherWatchActive || isSuspended) return
-            if (isLauncherOrRecentsForeground()) {
-                hideOverlayWindows()
-                return
-            }
-            launcherWatchHandler.postDelayed(this, 600L)
-        }
-    }
 
     private var accentColor: Int = OverlayPrefs.DEFAULT_ACCENT_COLOR
     private var textScale: Float = OverlayPrefs.DEFAULT_TEXT_SCALE
@@ -223,7 +205,7 @@ class OverlayService : Service(), OverlayView.Listener {
     private fun launchInitialFlow() {
         if (!tipOffered && !OverlayPrefs.tipDismissed(this)) {
             tipOffered = true
-            showTip()
+            showTip(launchOverlayOnClose = true)
             refreshNotification()
             notifyState()
             return
@@ -245,7 +227,6 @@ class OverlayService : Service(), OverlayView.Listener {
     override fun onDestroy() {
         // The ✕ exit, the notification's "오버레이 끄기" and a system stop all pass here: store the
         // pins and the window geometry synchronously so the next run opens exactly on this state.
-        stopLauncherWatch()
         persistState(commit = true)
         isRunning = false
         isSuspended = false
@@ -316,7 +297,6 @@ class OverlayService : Service(), OverlayView.Listener {
         updateChips()
         refreshNotification()
         notifyState()
-        startLauncherWatch()
     }
 
     /** Builds the dial window (not attached yet) and its starting position. */
@@ -362,7 +342,6 @@ class OverlayService : Service(), OverlayView.Listener {
      * Android launcher are never covered. Readings, lock state and window positions are kept.
      */
     private fun hideOverlayWindows() {
-        stopLauncherWatch()
         isSuspended = true
         hideTip()
         persistState()
@@ -398,15 +377,16 @@ class OverlayService : Service(), OverlayView.Listener {
         showTip()
     }
 
-    /** Settings screen "사용 팁 다시 보기": show the tip now, with the saved checkbox state. */
+    /** Settings screen "사용 팁 다시 보기": show the tip only, never launch overlay on close. */
     private fun showTipsNow() {
         tipOffered = true
         hideTip()
-        showTip()
+        showTip(launchOverlayOnClose = false)
     }
 
-    private fun showTip() {
+    private fun showTip(launchOverlayOnClose: Boolean = false) {
         if (tipAttached) return
+        launchOverlayAfterTip = launchOverlayOnClose
         val view = tipView ?: OverlayTipView(this, OverlayPrefs.tipDismissed(this)).also { created ->
             created.onDismiss = { dontShowAgain -> closeTip(dontShowAgain) }
             tipView = created
@@ -430,11 +410,15 @@ class OverlayService : Service(), OverlayView.Listener {
         }
     }
 
-    /** The card's 확인 button: store exactly what the checkbox says, take the tip down, then launch overlay. */
+    /** The card's 확인 button: store exactly what the checkbox says, then take the window down. */
     private fun closeTip(dontShowAgain: Boolean) {
+        val shouldLaunchOverlay = launchOverlayAfterTip
+        launchOverlayAfterTip = false
         OverlayPrefs.setTipDismissed(this, dontShowAgain)
         hideTip()
-        showOverlay()
+        if (shouldLaunchOverlay) {
+            showOverlay()
+        }
     }
 
     /** Removes the tip window without touching the saved "다시 보지 않기" choice. */
@@ -1002,83 +986,6 @@ class OverlayService : Service(), OverlayView.Listener {
             val manager = getSystemService(NotificationManager::class.java) ?: return
             manager.notify(NOTIFICATION_ID, buildNotification(isSuspended))
         } catch (_: Exception) {
-        }
-    }
-
-    private fun startLauncherWatch() {
-        if (!hasUsageStatsPermission()) return
-        if (cachedLauncherPackage == null) {
-            cachedLauncherPackage = resolveDefaultLauncherPackage()
-        }
-        if (launcherWatchActive) return
-        launcherWatchActive = true
-        launcherWatchHandler.removeCallbacks(launcherWatchRunnable)
-        launcherWatchHandler.postDelayed(launcherWatchRunnable, 800L)
-    }
-
-    private fun stopLauncherWatch() {
-        launcherWatchActive = false
-        launcherWatchHandler.removeCallbacks(launcherWatchRunnable)
-    }
-
-    private fun hasUsageStatsPermission(): Boolean {
-        return try {
-            val appOps = getSystemService(Context.APP_OPS_SERVICE) as? AppOpsManager ?: return false
-            val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                appOps.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-            } else {
-                @Suppress("DEPRECATION")
-                appOps.checkOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName)
-            }
-            mode == AppOpsManager.MODE_ALLOWED
-        } catch (_: Exception) {
-            false
-        }
-    }
-
-    private fun resolveDefaultLauncherPackage(): String? {
-        return try {
-            val intent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            val info = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                packageManager.resolveActivity(intent, PackageManager.ResolveInfoFlags.of(PackageManager.MATCH_DEFAULT_ONLY.toLong()))
-            } else {
-                @Suppress("DEPRECATION")
-                packageManager.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY)
-            }
-            info?.activityInfo?.packageName
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun isLauncherOrRecentsForeground(): Boolean {
-        return try {
-            val usm = getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager ?: return false
-            val now = System.currentTimeMillis()
-            val events = usm.queryEvents(now - 3000L, now)
-            val event = UsageEvents.Event()
-            var latestPkg: String? = null
-            var latestTime = 0L
-            while (events.hasNextEvent()) {
-                events.getNextEvent(event)
-                val isForegroundEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    event.eventType == UsageEvents.Event.ACTIVITY_RESUMED
-                } else {
-                    @Suppress("DEPRECATION")
-                    event.eventType == UsageEvents.Event.MOVE_TO_FOREGROUND
-                }
-                if (isForegroundEvent && event.timeStamp >= latestTime) {
-                    latestTime = event.timeStamp
-                    latestPkg = event.packageName
-                }
-            }
-            if (latestPkg == null || latestPkg == packageName) return false
-            latestPkg == cachedLauncherPackage ||
-                latestPkg == "com.android.systemui" ||
-                latestPkg == "com.sec.android.app.launcher" ||
-                latestPkg == "com.google.android.apps.nexuslauncher"
-        } catch (_: Exception) {
-            false
         }
     }
 }
