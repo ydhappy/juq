@@ -217,6 +217,51 @@ base64 -w0 juq-release.jks   # → GitHub Secret JUQ_KEYSTORE_BASE64
 - `gradle.properties` 마지막 줄에 개행이 없을 수 있어, 빌드 스크립트에서 값을 덧붙일 때는 `printf '\n%s\n'`처럼 개행을 먼저 넣습니다.
 - 미서명 APK는 Android가 설치를 거부하므로 워크플로는 항상 `apksigner verify`로 서명을 확인합니다.
 
+## 자동테스트 (Android 1·2·3단계)
+
+`templates/android-testing` 공통 템플릿을 이 저장소(Expo **prebuild**)에 맞춰 붙였다.
+`android/` 는 커밋하지 않으므로(.gitignore) 테스트 설정·소스는 저장소 쪽에 두고, CI 가
+`npx expo prebuild` 직후 `scripts/prepare-android-unit-tests.sh` 로 생성된 `android/` 안에 넣는다.
+
+| 단계 | 무엇을 잡는가 | 언제 | 파일 |
+|---|---|---|---|
+| **1단계** Robolectric JVM | 오버레이 서비스·뷰·사용 팁 생성 예외, 각도/방위 계산, 설정 저장, 매니페스트 배선 | 매 푸시·PR | `.github/workflows/ci-unit-lint.yml` |
+| **2단계** Android Lint | 매니페스트·권한·API 레벨·성능 정적 경고/오류 | 1단계와 같은 잡 | 같음 |
+| **3단계** 에뮬레이터 스모크 | 실기기에서만 나는 크래시(FATAL·SIGSEGV·ANR) + **원판 창 부착(ATTACH_OK)** | **손으로만**(workflow_dispatch) | `.github/workflows/emulator-smoke.yml` |
+
+- 3단계는 `workflow_dispatch` 전용이다. 에뮬레이터 부팅에 1~3분, 러너 단가도 리눅스의 10배(macOS)라
+  매 푸시에 붙이면 무료 한도를 며칠 만에 쓴다.
+- 이 앱은 Expo `buildArchs` 가 `arm64-v8a`(실기기) 하나뿐이라, 3단계 빌드에서는 에뮬레이터 ABI(x86_64)로
+  `reactNativeArchitectures` 를 바꿔 끼운다. arm64 실기기 APK 는 위의 릴리스 빌드 몫이다.
+- 오버레이 앱이라 3단계는 `SYSTEM_ALERT_WINDOW` 를 자동 허용(`appops`)하고, Maestro `clearState` 뒤
+  권한이 풀리는 것을 감안해 한 번 더 통제 실행한 뒤 `ATTACH_OK` 로그로 "창이 실제로 붙었는지"까지 본다.
+- Robolectric 은 RN 의 `MainApplication`(hermes `.so` 로드) 대신 평범한 `Application` 으로 돈다.
+  액티비티 생명주기는 3단계 에뮬레이터가 검증한다.
+- 2단계 게이트는 `android-test/lint-known-issues.txt` 에 적힌 기존 오류만 통과시키고, 새 Error/Fatal 이
+  있으면 실패한다(현재 목록은 비어 있다 = 기존 오류 0건).
+
+파일
+
+| 경로 | 역할 |
+|---|---|
+| `.github/workflows/ci-unit-lint.yml` | 1·2단계 CI (매 푸시/PR) |
+| `.github/workflows/emulator-smoke.yml` | 3단계 (수동 실행) |
+| `scripts/prepare-android-unit-tests.sh` | prebuild 산출물에 Robolectric 설정·테스트 소스 주입 |
+| `scripts/run-android-unit-tests.sh` / `scripts/run-android-lint.sh` | 단위 테스트·Lint 실행 + 결과 판정 |
+| `scripts/emulator-smoke-check.sh` | 3단계 설치·권한·Maestro·logcat 판정 본문 |
+| `android-test/smoke/RobolectricSmokeTest.kt` | 1단계 테스트 |
+| `android-test/lint-known-issues.txt` | 2단계 허용 목록(기존 오류) |
+| `.maestro/maestro-smoke.yaml` | 3단계 시나리오 |
+
+로컬에서
+
+```bash
+npx expo prebuild --platform android --non-interactive
+bash scripts/prepare-android-unit-tests.sh
+bash scripts/run-android-unit-tests.sh      # :app:testDebugUnitTest --tests 'smoke.*'
+bash scripts/run-android-lint.sh            # :app:lintDebug + 새 오류 판정
+```
+
 ## 라이선스
 
 MIT
