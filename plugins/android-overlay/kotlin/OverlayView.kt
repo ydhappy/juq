@@ -202,9 +202,6 @@ class OverlayView(context: Context) : View(context) {
     private val capRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
     }
-    private val sweepPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        style = Paint.Style.STROKE
-    }
     private val sectorPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         pathEffect = DashPathEffect(floatArrayOf(dp(9f), dp(7f)), 0f)
@@ -384,7 +381,6 @@ class OverlayView(context: Context) : View(context) {
         drawSectors(canvas, cx, cy, radius)
         drawTicks(canvas, cx, cy, radius)
         drawCentre(canvas, cx, cy)
-        drawSweep(canvas, cx, cy, radius)
         drawHeadings(canvas, cx, cy, radius)
         drawBadge(canvas, cx)
     }
@@ -503,21 +499,6 @@ class OverlayView(context: Context) : View(context) {
         centrePaint.color = alphaColor(accentColor, 120)
         canvas.drawCircle(cx, cy, dp(19f), centrePaint)
         centrePaint.style = Paint.Style.FILL
-    }
-
-    /** Only the newest reading gets the wide sweep arc so three readings stay readable. */
-    private fun drawSweep(canvas: Canvas, cx: Float, cy: Float, radius: Float) {
-        val newestIndex = readings.indices.lastOrNull { readings[it] != null } ?: return
-        val angle = readings[newestIndex] ?: return
-        sweepPaint.strokeWidth = dp(2f)
-        sweepPaint.color = alphaColor(slotColor(newestIndex), 115)
-        val sweepRect = RectF(
-            cx - radius * 0.35f,
-            cy - radius * 0.35f,
-            cx + radius * 0.35f,
-            cy + radius * 0.35f,
-        )
-        canvas.drawArc(sweepRect, -90f, angle, false, sweepPaint)
     }
 
     private fun drawHeadings(canvas: Canvas, cx: Float, cy: Float, radius: Float) {

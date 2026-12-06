@@ -125,7 +125,6 @@ class RobolectricSmokeTest {
         assertEquals(1.0f, OverlayPrefs.textScale(app), 0.0001f)
         assertFalse(OverlayPrefs.tipDismissed(app))
         assertFalse(OverlayPrefs.hasSavedState(app))
-        assertFalse(OverlayPrefs.locked(app))
 
         // 저장 → 읽기, 그리고 글자 크기는 1.0~2.0 으로 클램프.
         OverlayPrefs.save(app, 0xFF22D3EE.toInt(), 3.5f)
@@ -136,8 +135,6 @@ class RobolectricSmokeTest {
 
         OverlayPrefs.setTipDismissed(app, true)
         assertTrue(OverlayPrefs.tipDismissed(app))
-        OverlayPrefs.setLocked(app, true)
-        assertTrue(OverlayPrefs.locked(app))
 
         // 핀 3개와 활성 슬롯: 숨긴 핀도 각도를 기억하고, 각도는 0~360 으로 정규화된다.
         OverlayPrefs.savePins(
@@ -156,7 +153,7 @@ class RobolectricSmokeTest {
 
         // 창 위치는 저장 전에는 null.
         assertEquals(null, OverlayPrefs.savedDial(app))
-        OverlayPrefs.saveDial(app, OverlayPrefs.DialGeometry(700, 10, 20, 48), commit = true)
+        OverlayPrefs.saveDial(app, OverlayPrefs.DialGeometry(700, 10, 20), commit = true)
         assertEquals(700, OverlayPrefs.savedDial(app)?.size)
         assertEquals(null, OverlayPrefs.savedBarPosition(app))
         OverlayPrefs.saveBarPosition(app, 30, 40, commit = true)
@@ -194,13 +191,11 @@ class RobolectricSmokeTest {
         assertEquals(OverlayPrefs.DEFAULT_ACCENT_COLOR, view.accentColor)
         assertEquals(OverlayPrefs.DEFAULT_TEXT_SCALE, view.textScale, 0.0001f)
 
-        // 글자 크기·여백은 범위를 벗어난 값이 그대로 들어가지 않는다.
+        // 글자 크기는 범위를 벗어난 값이 그대로 들어가지 않는다.
         view.textScale = 5f
         assertEquals(OverlayPrefs.MAX_TEXT_SCALE, view.textScale, 0.0001f)
         view.textScale = 0.1f
         assertEquals(OverlayPrefs.MIN_TEXT_SCALE, view.textScale, 0.0001f)
-        view.surfacePadding = -10
-        assertEquals(0, view.surfacePadding)
 
         // 각도는 5° 로 스냅되어 활성 슬롯에 들어간다.
         view.setActiveAngle(122f)

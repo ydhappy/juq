@@ -286,10 +286,14 @@ class OverlayService : Service(), OverlayView.Listener {
             try {
                 windowManager.addView(chips, chipsWindowParams)
                 chipsAttached = true
+                chips.post { clampChipsToScreen(chips, chipsWindowParams) }
             } catch (_: Exception) {
             }
         } else if (chips?.parent != null) {
             chipsAttached = true
+            if (chipsWindowParams != null) {
+                chips.post { clampChipsToScreen(chips, chipsWindowParams) }
+            }
         }
         // The dial owns the three slots; push them into the chips so a window that came back from
         // the settings screen shows exactly the angles that are still on it.
@@ -441,7 +445,7 @@ class OverlayService : Service(), OverlayView.Listener {
         // The whole bar drags the window; a short press still reaches the chip underneath.
         val container = ControlBar(this, ::beginBarDrag, ::moveBar, ::finishBarDrag).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(6f), dp(5f), dp(6f), dp(5f))
+            setPadding(dp(4f), dp(4f), dp(4f), dp(4f))
             // 50% transparent: the map stays readable behind the bar (v3.3).
             background = roundedBackground(
                 Color.argb(128, 13, 27, 42),
@@ -498,13 +502,33 @@ class OverlayService : Service(), OverlayView.Listener {
             x = savedBar?.first ?: dp(10f)
             y = savedBar?.second ?: dp(48f)
         }
-        // The bar is laid out after this, so its real width is unknown here; keep the restored
-        // position roughly on screen and let the first drag clamp it exactly.
-        params.x = params.x.coerceIn(0, max(0, screenWidth - dp(240f)))
+        // The bar is laid out after this, so clamp after layout too via clampChipsToScreen().
+        params.x = params.x.coerceIn(0, max(0, screenWidth - dp(290f)))
         params.y = params.y.coerceIn(0, max(0, screenHeight - dp(60f)))
         chipsView = container
         chipsParams = params
         chipsAttached = false
+    }
+
+    private fun clampChipsToScreen(chips: View, params: WindowManager.LayoutParams) {
+        if (!chipsAttached || chips.parent == null) return
+        refreshScreenSize()
+        val width = chips.width
+        val height = chips.height
+        if (width <= 0 || height <= 0) return
+        val maxX = max(0, screenWidth - width)
+        val maxY = max(0, screenHeight - height)
+        val clampedX = params.x.coerceIn(0, maxX)
+        val clampedY = params.y.coerceIn(0, maxY)
+        if (clampedX != params.x || clampedY != params.y) {
+            params.x = clampedX
+            params.y = clampedY
+            try {
+                windowManager.updateViewLayout(chips, params)
+                OverlayPrefs.saveBarPosition(this, clampedX, clampedY)
+            } catch (_: Exception) {
+            }
+        }
     }
 
     private fun roundedBackground(fill: Int, stroke: Int, strokeWidth: Int): GradientDrawable =
@@ -518,20 +542,19 @@ class OverlayService : Service(), OverlayView.Listener {
         text = label
         // Chips sit on the dark, half transparent bar, so their text starts out light.
         setTextColor(Color.argb(235, 247, 250, 252))
-        // v3.3: every chip and its touch target is a step bigger than v3.2.
-        textSize = 13f
+        textSize = 12f
         typeface = Typeface.DEFAULT_BOLD
         gravity = Gravity.CENTER
         includeFontPadding = false
-        minWidth = dp(34f)
-        minHeight = dp(34f)
-        setPadding(dp(9f), dp(7f), dp(9f), dp(7f))
+        minWidth = dp(26f)
+        minHeight = dp(30f)
+        setPadding(dp(6f), dp(5f), dp(6f), dp(5f))
         background = chipBackground(false, false)
         setOnClickListener { onClick() }
         layoutParams = LinearLayout.LayoutParams(
             LinearLayout.LayoutParams.WRAP_CONTENT,
             LinearLayout.LayoutParams.WRAP_CONTENT,
-        ).apply { marginStart = dp(5f) }
+        ).apply { marginStart = dp(3f) }
     }
 
     private fun chipBackground(active: Boolean, on: Boolean, color: Int = accentColor): GradientDrawable {
