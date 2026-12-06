@@ -66,13 +66,13 @@ const MAIN_ACTIVITY_SNIPPET = `
 
   override fun onUserLeaveHint() {
     super.onUserLeaveHint()
-    // v3.5 (R-2): Home or recents leaves the settings screen — the 사용 팁 opened from that screen
-    // must not stay on top of the launcher. v3.5.1: never let this cleanup close the app.
+    // v3.5.4: 홈/최근 앱(실행된 앱들)으로 나가면 설정 팁을 닫고 앱 화면도 즉시 숨김 처리한다.
     try {
       OverlayService.dismissTipIfShown(this)
       if (OverlayModule.settingsScreenActive) {
         OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
       }
+      moveTaskToBack(true)
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "onUserLeaveHint", error)
     }
@@ -113,11 +113,18 @@ const MAIN_ACTIVITY_SNIPPET = `
       }
       OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_OVERLAY)
       if (!Settings.canDrawOverlays(this)) {
+        // v3.5.4: 실행화면 삭제 — 오버레이를 띄울 수 없으면 곧바로 설정 화면을 열어 권한·사용팁을 안내한다.
+        OverlayModule.notifyLaunchMode(OverlayModule.LAUNCH_MODE_SETTINGS)
         requestOverlayPermissionOnce()
         return
       }
       startProtractorOverlay()
-      hideAppWhenOverlayReady(0)
+      // v3.5.4: 실행 시 앱 화면이 먼저 보이지 않도록 즉시 뒤로 내려 오버레이만 유지한다.
+      try {
+        moveTaskToBack(true)
+      } catch (error: Throwable) {
+        android.util.Log.e("JuqOverlay", "moveTaskToBack", error)
+      }
     } catch (error: Throwable) {
       android.util.Log.e("JuqOverlay", "resolveOverlayLaunch", error)
     }

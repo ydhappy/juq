@@ -425,7 +425,10 @@ class OverlayService : Service(), OverlayView.Listener {
 
     private fun handleCommand(intent: Intent?) {
         when (intent?.action) {
-            ACTION_STOP -> stopSelf()
+            ACTION_STOP -> {
+                stopSelf()
+                OverlayModule.finishApp()
+            }
 
             ACTION_SET_LOCKED -> setLocked(intent.getBooleanExtra(EXTRA_LOCKED, isLocked))
             ACTION_CLEAR_ANGLES -> clearReadings()
@@ -513,6 +516,15 @@ class OverlayService : Service(), OverlayView.Listener {
      * [ACTION_SHOW_DEFERRED]), with a short fallback in case that callback never arrives.
      */
     private fun requestShow(defer: Boolean = false) {
+        if (!defer && !OverlayModule.settingsScreenActive &&
+            isRunning && !isSuspended &&
+            protractorAttached && chipsAttached &&
+            protractorView?.isAttachedToWindow == true &&
+            chipsView?.isAttachedToWindow == true
+        ) {
+            // v3.5.4: 중복 ACTION_START 무시 — 이미 정상 표시 중이면 재부착하지 않는다.
+            return
+        }
         if (defer || OverlayModule.settingsScreenActive) {
             deferredShow = true
             Handler(Looper.getMainLooper()).postDelayed({
@@ -721,6 +733,15 @@ class OverlayService : Service(), OverlayView.Listener {
         // only see the app "close itself". A toast is shown without that permission and names the
         // stage that failed, so the reason is on screen whatever the notification settings are.
         showFailureToast(permissionMissing)
+        // v3.5.4: 오버레이가 실패하면 설정 화면을 열어 권한·사용 팁을 바로 확인할 수 있게 한다.
+        try {
+            OverlayModule.requestSettingsScreen()
+            packageManager.getLaunchIntentForPackage(packageName)?.let { launchIntent ->
+                launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                startActivity(launchIntent)
+            }
+        } catch (_: Throwable) {
+        }
         stopSelf()
     }
 
@@ -1633,13 +1654,13 @@ class OverlayService : Service(), OverlayView.Listener {
         }
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_compass)
-            .setContentTitle("360도 각도기")
+            .setContentTitle("360도 동작 중")
             .setContentText(
                 when {
                     failed && permissionMissing -> "표시할 수 없음 — ‘다른 앱 위에 표시’ 권한을 확인해 주세요."
                     failed -> "표시할 수 없음 — ${failureNote()}"
                     paused -> "설정 화면에서 각도기를 잠시 숨겼습니다."
-                    else -> "다른 앱 위에 각도기를 표시하는 중입니다."
+                    else -> "다른 앱 위에서 각도기 오버레이가 실행 중입니다."
                 },
             )
             .setStyle(
@@ -1648,12 +1669,15 @@ class OverlayService : Service(), OverlayView.Listener {
                     when {
                         failed && permissionMissing -> "표시할 수 없음 — ‘다른 앱 위에 표시’ 권한을 확인해 주세요."
                         failed -> "표시할 수 없음 — ${failureNote()}"
-                        else -> "다른 앱 위에 각도기를 표시하는 중입니다."
+                        paused -> "설정 화면에서 각도기를 잠시 숨겼습니다."
+                        else -> "다른 앱 위에서 각도기 오버레이가 실행 중입니다."
                     },
                 ),
             )
             .setContentIntent(contentIntent)
             .setOngoing(!failed)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE)
             .setAutoCancel(failed)
             .setShowWhen(false)
             .setPriority(Notification.PRIORITY_LOW)

@@ -6,17 +6,23 @@ import Svg, { Circle, Line, Text as SvgText } from "react-native-svg";
 import { ScreenContainer } from "@/components/screen-container";
 import {
   DEFAULT_OVERLAY_SETTINGS,
+  IDLE_OVERLAY_STATE,
   MAX_TEXT_SCALE,
   MIN_TEXT_SCALE,
   ensureNotificationPermission,
   exitApp,
   getOverlaySettings,
+  getOverlayState,
   moveTaskToBack,
   pauseSystemOverlay,
+  requestOverlayPermission,
   setOverlaySettings,
   showOverlayTips,
+  startSystemOverlay,
   stopSystemOverlay,
+  subscribeOverlayState,
   type OverlaySettings,
+  type OverlayState,
 } from "@/lib/native-overlay";
 
 const INK = "#0D1B2A";
@@ -117,6 +123,7 @@ export default function SettingsScreen() {
   const [hexError, setHexError] = useState<string | null>(null);
   const [tipNote, setTipNote] = useState<string | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [overlayState, setOverlayState] = useState<OverlayState>(IDLE_OVERLAY_STATE);
 
   useEffect(() => {
     let mounted = true;
@@ -126,8 +133,15 @@ export default function SettingsScreen() {
       setHexInput(stored.accentColor);
       setLoaded(true);
     });
+    void getOverlayState().then((state) => {
+      if (mounted) setOverlayState(state);
+    });
+    const sub = subscribeOverlayState((partial) => {
+      if (mounted) setOverlayState((prev) => ({ ...prev, ...partial }));
+    });
     return () => {
       mounted = false;
+      sub?.remove();
     };
   }, []);
 
@@ -178,21 +192,35 @@ export default function SettingsScreen() {
   // '오버레이로 돌아가기'와 Android 뒤로가기: 네이티브가 앱을 뒤로 보낸 뒤, 설정 화면이 가라앉으면
   // 오버레이를 다시 띄운다(v3.5, M-6). 순서를 바꿔 JS에서 재우면 각도기가 설정 화면 위로 한 프레임 보인다.
   const leave = useCallback(async () => {
+    if (!overlayState.permission) {
+      await requestOverlayPermission();
+      setOverlayState(await getOverlayState());
+      return;
+    }
     const moved = await moveTaskToBack();
     if (!moved) {
-      // 액티비티가 없어 앱을 내릴 수 없으면: 설정 화면에만 머무르고 대체 화면으로 안내한다.
-      router.replace("/");
+      await startSystemOverlay();
+      setOverlayState(await getOverlayState());
     }
-  }, [router]);
+  }, [overlayState.permission]);
+
+  const handleEnableOverlay = useCallback(async () => {
+    if (!overlayState.permission) {
+      await requestOverlayPermission();
+      setOverlayState(await getOverlayState());
+      return;
+    }
+    await startSystemOverlay();
+    await moveTaskToBack();
+  }, [overlayState.permission]);
 
   // 설정 화면의 ✕: 오버레이를 끄고 앱을 완전히 종료한다.
   const closeApp = useCallback(async () => {
     const exited = await exitApp();
     if (!exited) {
       await stopSystemOverlay();
-      router.replace("/");
     }
-  }, [router]);
+  }, []);
 
   // Android 뒤로가기는 설정 화면을 닫고 오버레이만 남긴다(프리뷰 화면으로 가지 않게).
   useEffect(() => {
@@ -227,6 +255,22 @@ export default function SettingsScreen() {
         </View>
 
         <ScrollView style={styles.body} contentContainerStyle={styles.bodyContent} showsVerticalScrollIndicator={false}>
+          {(!overlayState.permission || overlayState.lastError) ? (
+            <View style={styles.statusCard}>
+              <View style={styles.statusMeta}>
+                <Text style={styles.statusTitle}>
+                  {overlayState.permission ? "오버레이를 바로 띄우지 못했습니다" : "다른 앱 위 오버레이 권한이 필요합니다"}
+                </Text>
+                <Text style={styles.statusDesc}>
+                  {overlayState.lastError ?? "네이버지도·카카오맵 위에 각도기를 띄우려면 권한을 켜 주세요."}
+                </Text>
+              </View>
+              <Pressable onPress={() => void handleEnableOverlay()} style={({ pressed }) => [styles.statusButton, pressed && styles.pressed]}>
+                <Text style={styles.statusButtonText}>{overlayState.permission ? "다시 켜기" : "켜기"}</Text>
+              </Pressable>
+            </View>
+          ) : null}
+
           <View style={styles.previewCard}>
             <OverlayPreview accentColor={settings.accentColor} textScale={settings.textScale} />
             <View style={styles.previewMeta}>
@@ -351,6 +395,12 @@ const styles = StyleSheet.create({
   closeButtonText: { color: PAPER, fontSize: 14, fontWeight: "800" },
   body: { flex: 1, width: "100%" },
   bodyContent: { paddingBottom: 14 },
+  statusCard: { flexDirection: "row", alignItems: "center", gap: 10, borderRadius: 14, borderWidth: 1, borderColor: "rgba(34,211,238,0.55)", backgroundColor: "rgba(34,211,238,0.12)", padding: 12, marginTop: 4, marginBottom: 8 },
+  statusMeta: { flex: 1, gap: 2 },
+  statusTitle: { color: PAPER, fontSize: 12.5, fontWeight: "800" },
+  statusDesc: { color: "rgba(247,250,252,0.72)", fontSize: 10.5, fontWeight: "600", lineHeight: 14 },
+  statusButton: { paddingHorizontal: 14, minHeight: 36, borderRadius: 10, backgroundColor: "#22D3EE", alignItems: "center", justifyContent: "center" },
+  statusButtonText: { color: INK, fontSize: 12.5, fontWeight: "800" },
   previewCard: { flexDirection: "row", alignItems: "center", gap: 12, borderRadius: 16, borderWidth: 1, borderColor: "rgba(132,191,208,0.32)", backgroundColor: "rgba(247,250,252,0.07)", paddingVertical: 10, paddingHorizontal: 12, marginTop: 4 },
   previewMeta: { flex: 1, gap: 3 },
   previewValue: { color: PAPER, fontSize: 15, fontWeight: "800", letterSpacing: 0.4 },
