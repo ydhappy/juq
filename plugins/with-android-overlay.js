@@ -160,6 +160,9 @@ function withOverlayManifest(config) {
     if (!application) {
       throw new Error("with-android-overlay: AndroidManifest.xml has no <application> element.");
     }
+    application.$ = application.$ || {};
+    application.$["android:allowBackup"] = "false";
+    application.$["android:usesCleartextTraffic"] = "false";
 
     // Keep one MainActivity instance: re-launching the app reuses it and resumes on the overlay.
     application.activity = application.activity || [];

@@ -41,7 +41,7 @@ const env = {
 const config: ExpoConfig = {
   name: env.appName,
   slug: env.appSlug,
-  version: "3.6.7",
+  version: "3.6.8",
   orientation: "portrait",
   icon: "./assets/images/icon.png",
   scheme: env.scheme,
@@ -80,14 +80,6 @@ const config: ExpoConfig = {
   plugins: [
     "expo-router",
     [
-      "expo-media-library",
-      {
-        photosPermission: "Allow $(PRODUCT_NAME) to save protractor captures to your photo library.",
-        savePhotosPermission: "Allow $(PRODUCT_NAME) to save protractor captures to your photo library.",
-        isAccessMediaLocationEnabled: false,
-      },
-    ],
-    [
       "expo-splash-screen",
       {
         image: "./assets/images/splash-icon.png",
@@ -106,6 +98,8 @@ const config: ExpoConfig = {
           // Android 13(API 33)+ 만 지원하고 arm64 기기만 담아 APK를 가볍게 유지한다.
           buildArchs: ["arm64-v8a"],
           minSdkVersion: 33,
+          compileSdkVersion: 35,
+          targetSdkVersion: 35,
           // R8 코드 축소 + 리소스 축소 (릴리스 APK 용량 감소).
           enableMinifyInReleaseBuilds: true,
           enableShrinkResourcesInReleaseBuilds: true,
